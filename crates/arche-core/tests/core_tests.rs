@@ -1,0 +1,123 @@
+use arche_core::units::{
+    ACCELERATION, DIMENSIONLESS, ENERGY, FORCE, LENGTH, MASS, METER, SECOND, TIME, VELOCITY,
+};
+use arche_core::{ArcheError, Dimension, ERROR_SCHEMA_VERSION};
+use serde_json::Value;
+
+#[test]
+fn valid_unit_math() {
+    const CONST_FORCE: Dimension = MASS.mul_const(LENGTH).div_const(TIME.pow_const(2));
+    assert_eq!(CONST_FORCE, FORCE);
+    assert_eq!(FORCE.exponents(), [1, 1, -2, 0, 0, 0, 0]);
+
+    assert_eq!(METER / SECOND, VELOCITY);
+    assert_eq!(VELOCITY * SECOND, METER);
+    assert_eq!(MASS * ACCELERATION, FORCE);
+    assert_eq!(FORCE * LENGTH, ENERGY);
+    assert_eq!(METER / METER, DIMENSIONLESS);
+    assert_eq!(METER.pow(0), DIMENSIONLESS);
+    assert_eq!(METER.pow(3), Dimension::VOLUME);
+    assert_eq!(METER + METER, Ok(METER));
+    assert_eq!(SECOND - SECOND, Ok(SECOND));
+}
+
+#[test]
+fn dimension_mismatch_rejection() {
+    let add_err = (METER + SECOND).expect_err("adding meters and seconds must fail");
+    assert_eq!(
+        add_err,
+        ArcheError::UnitMismatch {
+            operation: "+".to_owned(),
+            expected: METER,
+            found: SECOND,
+        }
+    );
+
+    let sub_err = (METER - SECOND).expect_err("subtracting seconds from meters must fail");
+    assert_eq!(
+        sub_err,
+        ArcheError::UnitMismatch {
+            operation: "-".to_owned(),
+            expected: METER,
+            found: SECOND,
+        }
+    );
+}
+
+#[test]
+fn unit_mismatch_json_serialization() {
+    let err = (METER + SECOND).expect_err("adding meters and seconds must fail");
+    let json = err.to_json().expect("error must serialize to JSON");
+    let parsed: Value = serde_json::from_str(&json).expect("output must be valid JSON");
+
+    assert_eq!(parsed["schema_version"], ERROR_SCHEMA_VERSION);
+    assert_eq!(parsed["kind"], "UnitMismatch");
+    assert_eq!(parsed["details"]["operation"], "+");
+    assert_eq!(
+        parsed["details"]["expected"],
+        serde_json::json!([1, 0, 0, 0, 0, 0, 0])
+    );
+    assert_eq!(
+        parsed["details"]["found"],
+        serde_json::json!([0, 0, 1, 0, 0, 0, 0])
+    );
+
+    let roundtrip: ArcheError =
+        serde_json::from_str(&json).expect("error JSON must deserialize back");
+    assert_eq!(roundtrip, err);
+}
+
+#[test]
+fn all_error_variants_json_schema() {
+    let variants = [
+        ArcheError::SyntaxError {
+            message: "unexpected token".to_owned(),
+            span: Some((4, 9)),
+        },
+        ArcheError::UnitMismatch {
+            operation: "+".to_owned(),
+            expected: METER,
+            found: SECOND,
+        },
+        ArcheError::TraitMissing {
+            target: "Scalar".to_owned(),
+            missing_trait: "Differentiable".to_owned(),
+        },
+        ArcheError::RegimeViolated {
+            regime: "non_relativistic".to_owned(),
+            reason: "v >= c".to_owned(),
+        },
+        ArcheError::DiagramPortMismatch {
+            source_port: "out_force".to_owned(),
+            target_port: "in_temp".to_owned(),
+            reason: "incompatible dimensions".to_owned(),
+        },
+        ArcheError::OracleFailed {
+            oracle: "sympy".to_owned(),
+            message: "timeout".to_owned(),
+        },
+    ];
+
+    for err in variants {
+        let json = err.to_json().expect("variant must serialize");
+        let parsed: Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(parsed["schema_version"], ERROR_SCHEMA_VERSION);
+        assert_eq!(parsed["kind"], err.kind());
+        assert!(parsed["message"].as_str().is_some_and(|m| !m.is_empty()));
+        let roundtrip: ArcheError = serde_json::from_str(&json).expect("variant must deserialize");
+        assert_eq!(roundtrip, err);
+    }
+}
+
+#[test]
+fn dimension_display_and_checked_overflow() {
+    assert_eq!(DIMENSIONLESS.to_string(), "1");
+    assert_eq!(METER.to_string(), "L");
+    assert_eq!(FORCE.to_string(), "L M T^-2");
+
+    let max_len = Dimension::new([i8::MAX, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(max_len.checked_mul(METER), None);
+    assert_eq!(max_len.checked_pow(2), None);
+    let min_len = Dimension::new([i8::MIN, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(min_len.checked_div(METER), None);
+}
