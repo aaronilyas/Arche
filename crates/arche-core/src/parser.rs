@@ -1,0 +1,228 @@
+//! Recursive-descent parser for `.arc` items and clauses, with recovery at clause and item level.
+//! Input: `&str` source; output: `ParseOutcome` (`Program` of everything that parsed, plus `Vec<Diagnostic>`).
+
+use crate::ast::{FieldDecl, Ident, Item, Program, SystemDecl, TraitDecl};
+use crate::cursor::{Parsed, Parser, Reported};
+use crate::diagnostic::Diagnostic;
+use crate::lexer::TokenKind;
+use crate::parse_clause::{Body, SYSTEM_CLAUSES};
+use crate::span::Span;
+
+/// The result of parsing: `program` is complete only if `diagnostics` is empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseOutcome {
+    /// Items and clauses that parsed; faulty clauses and items without a usable header are omitted.
+    pub program: Program,
+    /// Syntax errors in source order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parses `.arc` source. Never fails outright: errors are collected and parsing resumes after each.
+///
+/// See `Parser::unit_suffix` for how far a unit extends after a number (`2 m/L` versus `2 m / L`).
+pub fn parse(source: &str) -> ParseOutcome {
+    let mut parser = Parser::new(source);
+    let program = parser.program();
+    let mut diagnostics = parser.diagnostics;
+    diagnostics.sort_by_key(|d| d.span.start.offset);
+    ParseOutcome {
+        program,
+        diagnostics,
+    }
+}
+
+impl Parser<'_> {
+    fn program(&mut self) -> Program {
+        let mut items = Vec::new();
+        while !self.at(TokenKind::Eof) {
+            let item = match self.peek().kind {
+                TokenKind::Trait => self.trait_decl().map(Item::Trait),
+                TokenKind::Field => self.field_decl().map(Item::Field),
+                TokenKind::System => self.system_decl().map(Item::System),
+                _ => self.unexpected("`trait`, `field` or `system`"),
+            };
+            match item {
+                Ok(item) => items.push(item),
+                // Items consume their keyword, so stopping at the next one makes progress.
+                Err(Reported) => self.skip_until(Self::at_item_start),
+            }
+        }
+        Program { items }
+    }
+
+    fn trait_decl(&mut self) -> Parsed<TraitDecl> {
+        let start = self.bump().span;
+        let name = self.ident("a trait name");
+        let mut quantities = Vec::new();
+        self.body(start, Body::Quantities, |p| {
+            quantities.push(p.quantity()?);
+            Ok(())
+        })?;
+        Ok(TraitDecl {
+            name: name?,
+            quantities,
+            span: self.span_from(start),
+        })
+    }
+
+    fn field_decl(&mut self) -> Parsed<FieldDecl> {
+        let start = self.bump().span;
+        let header = self.field_header();
+        let mut quantities = Vec::new();
+        let mut regimes = Vec::new();
+        self.body(start, Body::Quantities, |p| {
+            if p.clause_keyword("regime")? {
+                let mut constraints = p.regime()?;
+                p.end_clause(Body::Quantities, "`&&` or `;` after regime")?;
+                regimes.append(&mut constraints);
+            } else {
+                quantities.push(p.quantity()?);
+            }
+            Ok(())
+        })?;
+        let (name, traits) = header?;
+        Ok(FieldDecl {
+            name,
+            traits,
+            quantities,
+            regimes,
+            span: self.span_from(start),
+        })
+    }
+
+    fn field_header(&mut self) -> Parsed<(Ident, Vec<Ident>)> {
+        let name = self.ident("a field name")?;
+        let mut traits = Vec::new();
+        if self.eat(TokenKind::Colon) {
+            traits.push(self.ident("a trait name")?);
+            while self.eat(TokenKind::Plus) {
+                traits.push(self.ident("a trait name")?);
+            }
+            if !self.at(TokenKind::LBrace) {
+                let missing = self.unexpected("`+` or `{` after trait name");
+                // With only the `{` missing, the trait list is still complete.
+                if !self.at_label() {
+                    return missing;
+                }
+            }
+        }
+        Ok((name, traits))
+    }
+
+    fn system_decl(&mut self) -> Parsed<SystemDecl> {
+        let start = self.bump().span;
+        let header = self.system_header();
+        let mut params = Vec::new();
+        let mut equations = Vec::new();
+        self.body(start, Body::System, |p| {
+            if p.clause_keyword("params")? {
+                p.params(&mut params)
+            } else if p.clause_keyword("eq")? {
+                equations.push(p.equation()?);
+                Ok(())
+            } else {
+                p.unexpected("a `params:` or `eq:` clause")
+            }
+        })?;
+        let (name, field) = header?;
+        Ok(SystemDecl {
+            name,
+            field,
+            params,
+            equations,
+            span: self.span_from(start),
+        })
+    }
+
+    fn system_header(&mut self) -> Parsed<(Ident, Ident)> {
+        let name = self.ident("a system name")?;
+        self.expect(TokenKind::Colon, "`:` and the name of the system's field")?;
+        Ok((name, self.ident("a field name")?))
+    }
+
+    /// Parses `{ clause* }`, recovering after each faulty clause. Fails only if there is no body.
+    /// `clause` must consume its own terminator through `end_clause`.
+    fn body(
+        &mut self,
+        keyword: Span,
+        body: Body,
+        mut clause: impl FnMut(&mut Self) -> Parsed<()>,
+    ) -> Parsed<()> {
+        let header = self.span_from(keyword);
+        if !self.at(TokenKind::LBrace) {
+            // Silent if the header already failed at this token.
+            let missing: Parsed<()> = self.unexpected("`{`");
+            if !self.at_label() {
+                self.skip_until(|p| {
+                    p.at(TokenKind::LBrace) || p.at(TokenKind::Semi) || p.at_body_end()
+                });
+                if !self.at(TokenKind::LBrace) {
+                    return missing;
+                }
+            }
+        }
+        let open = if self.at(TokenKind::LBrace) {
+            self.bump().span
+        } else {
+            header
+        };
+        while !self.at_body_end() {
+            let start = self.position();
+            if clause(self).is_err() {
+                self.skip_clause(start, body);
+            }
+        }
+        if !self.eat(TokenKind::RBrace) {
+            let found = self.peek();
+            let terminated = self.previous().is_some_and(|t| {
+                matches!(
+                    t.kind,
+                    TokenKind::Semi | TokenKind::LBrace | TokenKind::RBrace
+                )
+            });
+            let missing = if terminated { "`}`" } else { "`;` and `}`" };
+            let message = format!("expected {missing}, found {}", self.describe(found));
+            self.report(Diagnostic::syntax(message, found.span).with_related(open));
+        }
+        Ok(())
+    }
+
+    /// Skips a faulty clause that began at token `start`: past the next `;` or nested `{...}` block, or
+    /// up to the end of the body or an evident new clause.
+    fn skip_clause(&mut self, start: usize, body: Body) {
+        let mut braces = 0usize;
+        while !self.at(TokenKind::Eof) && !self.at_item_start() {
+            if braces == 0 && self.position() > start && self.at_resumable_clause(body) {
+                return;
+            }
+            match self.peek().kind {
+                TokenKind::LBrace => braces += 1,
+                TokenKind::RBrace if braces == 0 => return,
+                TokenKind::RBrace => {
+                    braces -= 1;
+                    if braces == 0 {
+                        self.bump();
+                        self.eat(TokenKind::Semi);
+                        return;
+                    }
+                }
+                TokenKind::Semi if braces == 0 => {
+                    self.bump();
+                    return;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// Whether the cursor is at a clause label that is safe to resume at while skipping.
+    fn at_resumable_clause(&self, body: Body) -> bool {
+        match body {
+            Body::System => self.at_keyword_label(SYSTEM_CLAUSES),
+            Body::Quantities => {
+                self.at_keyword_label(&["regime"]) || (self.at_label() && self.at_line_start())
+            }
+        }
+    }
+}

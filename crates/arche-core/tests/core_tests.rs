@@ -96,12 +96,25 @@ fn all_error_variants_json_schema() {
             oracle: "sympy".to_owned(),
             message: "timeout".to_owned(),
         },
+        ArcheError::UnresolvedName {
+            name: "furlong".to_owned(),
+            expected: "unit".to_owned(),
+        },
+        ArcheError::DuplicateDefinition {
+            name: "HasDiffusion".to_owned(),
+            category: "trait".to_owned(),
+        },
+        ArcheError::InvalidExpression {
+            expression: "1 / 0".to_owned(),
+            reason: "division by zero".to_owned(),
+        },
     ];
 
     for err in variants {
         let json = err.to_json().expect("variant must serialize");
         let parsed: Value = serde_json::from_str(&json).expect("valid JSON");
         assert_eq!(parsed["schema_version"], ERROR_SCHEMA_VERSION);
+        assert_eq!(parsed["code"], err.code());
         assert_eq!(parsed["kind"], err.kind());
         assert!(parsed["message"].as_str().is_some_and(|m| !m.is_empty()));
         let roundtrip: ArcheError = serde_json::from_str(&json).expect("variant must deserialize");

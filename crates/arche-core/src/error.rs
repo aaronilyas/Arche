@@ -1,16 +1,17 @@
 //! Version-tagged structured diagnostics (`ArcheError`) with JSON wire serialization and schema validation.
-//! Inputs: `ArcheError` variants or versioned JSON `&str`; outputs: `&'static str` kinds, `Result<String, serde_json::Error>`, and `ArcheError`.
+//! Inputs: `ArcheError` variants or versioned JSON `&str`; outputs: `&'static str` codes and kinds, `Result<String, serde_json::Error>`, and `ArcheError`.
 
 use crate::units::Dimension;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 /// Schema version for serialized [`ArcheError`] JSON payloads.
-pub const ERROR_SCHEMA_VERSION: &str = "1.0.0";
+pub const ERROR_SCHEMA_VERSION: &str = "1.1.0";
 
 #[derive(Serialize)]
 struct ArcheErrorWireRef<'a> {
     schema_version: &'static str,
+    code: &'static str,
     kind: &'static str,
     message: String,
     details: ArcheErrorDetailsRef<'a>,
@@ -25,6 +26,7 @@ struct ArcheErrorWire {
 
 macro_rules! define_arche_errors {
     ($(
+        #[code($code:literal)]
         #[error($msg:literal)]
         $variant:ident { $($field:ident : $ty:ty),* $(,)? }
     ),* $(,)?) => {
@@ -42,6 +44,13 @@ macro_rules! define_arche_errors {
             pub fn kind(&self) -> &'static str {
                 match self {
                     $(Self::$variant { .. } => stringify!($variant),)*
+                }
+            }
+
+            /// Returns the stable machine-readable code for this error, e.g. `"E0004"`.
+            pub fn code(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $code,)*
                 }
             }
 
@@ -70,6 +79,7 @@ macro_rules! define_arche_errors {
                 };
                 ArcheErrorWireRef {
                     schema_version: ERROR_SCHEMA_VERSION,
+                    code: self.code(),
                     kind: self.kind(),
                     message: self.to_string(),
                     details,
@@ -89,37 +99,61 @@ macro_rules! define_arche_errors {
 }
 
 define_arche_errors! {
+    #[code("E0001")]
     #[error("syntax error: {message}")]
     SyntaxError {
         message: String,
         span: Option<(usize, usize)>,
     },
+    #[code("E0002")]
     #[error("unit mismatch in `{operation}`: expected `{expected}`, found `{found}`")]
     UnitMismatch {
         operation: String,
         expected: Dimension,
         found: Dimension,
     },
+    #[code("E0003")]
     #[error("missing trait `{missing_trait}` on `{target}`")]
     TraitMissing {
         target: String,
         missing_trait: String,
     },
+    #[code("E0004")]
     #[error("regime `{regime}` violated: {reason}")]
     RegimeViolated {
         regime: String,
         reason: String,
     },
+    #[code("E0005")]
     #[error("diagram port mismatch between `{source_port}` and `{target_port}`: {reason}")]
     DiagramPortMismatch {
         source_port: String,
         target_port: String,
         reason: String,
     },
+    #[code("E0006")]
     #[error("oracle `{oracle}` failed: {message}")]
     OracleFailed {
         oracle: String,
         message: String,
+    },
+    #[code("E0007")]
+    #[error("unknown {expected} `{name}`")]
+    UnresolvedName {
+        name: String,
+        expected: String,
+    },
+    #[code("E0008")]
+    #[error("duplicate {category} `{name}`")]
+    DuplicateDefinition {
+        name: String,
+        category: String,
+    },
+    #[code("E0009")]
+    #[error("invalid expression `{expression}`: {reason}")]
+    InvalidExpression {
+        expression: String,
+        reason: String,
     },
 }
 
