@@ -4,9 +4,12 @@ build-backend = "maturin"
 
 [project]
 name = "arche"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Arche hybrid Rust/Python dimensional analysis engine"
 requires-python = ">=3.10"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "maturin>=1.7,<2.0"]
 
 [tool.maturin]
 manifest-path = "crates/arche-py/Cargo.toml"

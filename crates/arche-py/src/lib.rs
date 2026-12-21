@@ -1,3 +1,6 @@
+//! Thin PyO3 native extension module (`arche._native`) exposing `arche-core` functions to Python.
+//! Inputs: `Bound<'_, PyModule>` for module init and `()` for `version`; outputs: `PyResult<()>` and `&'static str`.
+
 use pyo3::prelude::*;
 
 #[pyfunction]

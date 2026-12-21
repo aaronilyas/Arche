@@ -1,3 +1,6 @@
+//! Compile-time and runtime SI dimensional algebra over the seven base dimensions `[L, M, T, I, Θ, N, J]`.
+//! Inputs: `[i8; 7]`, `i8` exponents, and `Dimension`; outputs: `Dimension`, `Option<Dimension>`, `Result<Dimension, ArcheError>`, `[i8; 7]`, `bool`.
+
 use crate::error::ArcheError;
 use serde::{Deserialize, Serialize};
 use std::fmt;

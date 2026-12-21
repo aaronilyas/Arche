@@ -1,3 +1,6 @@
+//! Pure-Rust core crate exporting SI dimensional algebra (`units`) and versioned diagnostics (`error`).
+//! Inputs: `()`, `[i8; 7]`, `Dimension`, JSON `&str`; outputs: `&'static str`, `Dimension`, `Result<Dimension, ArcheError>`, `ArcheError`.
+
 #![forbid(unsafe_code)]
 
 pub mod error;
