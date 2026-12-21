@@ -1,13 +1,16 @@
-//! Pure-Rust Arche kernel: `.arc` parsing, SI dimensional checking, and static validity envelopes.
-//! Inputs: `.arc` source `&str` via `verify_source`; outputs: `VerificationReport` of located diagnostics and oracle obligations.
+//! Pure-Rust Arche kernel: `.arc` parsing, SI dimensional checking, static validity envelopes, and diagram validation.
+//! Inputs: `.arc` source `&str` via `verify_source`; outputs: `VerificationReport` of located diagnostics, oracle and conservation obligations.
 
 #![forbid(unsafe_code)]
 
 pub mod ast;
 pub mod checker;
+mod conservation;
 mod cursor;
 mod declarations;
 pub mod diagnostic;
+pub mod diagram;
+pub mod dimension_tags;
 pub mod error;
 mod eval;
 mod functions;
@@ -15,6 +18,7 @@ mod infer;
 mod lexer;
 mod params;
 mod parse_clause;
+mod parse_diagram;
 mod parse_expr;
 mod parse_unit;
 pub mod parser;
@@ -27,6 +31,7 @@ pub mod verify;
 
 pub use checker::{check, CheckOutcome};
 pub use diagnostic::Diagnostic;
+pub use diagram::ConservationObligation;
 pub use error::{ArcheError, ERROR_SCHEMA_VERSION};
 pub use parser::{parse, ParseOutcome};
 pub use quantity::Quantity;

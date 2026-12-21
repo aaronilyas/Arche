@@ -1,7 +1,7 @@
 //! Recursive-descent parser for `.arc` items and clauses, with recovery at clause and item level.
 //! Input: `&str` source; output: `ParseOutcome` (`Program` of everything that parsed, plus `Vec<Diagnostic>`).
 
-use crate::ast::{FieldDecl, Ident, Item, Program, SystemDecl, TraitDecl};
+use crate::ast::{DiagramDecl, FieldDecl, Ident, Item, Program, SystemDecl, TraitDecl};
 use crate::cursor::{Parsed, Parser, Reported};
 use crate::diagnostic::Diagnostic;
 use crate::lexer::TokenKind;
@@ -39,7 +39,8 @@ impl Parser<'_> {
                 TokenKind::Trait => self.trait_decl().map(Item::Trait),
                 TokenKind::Field => self.field_decl().map(Item::Field),
                 TokenKind::System => self.system_decl().map(Item::System),
-                _ => self.unexpected("`trait`, `field` or `system`"),
+                TokenKind::Diagram => self.diagram_decl().map(Item::Diagram),
+                _ => self.unexpected("`trait`, `field`, `system` or `diagram`"),
             };
             match item {
                 Ok(item) => items.push(item),
@@ -94,10 +95,7 @@ impl Parser<'_> {
         let name = self.ident("a field name")?;
         let mut traits = Vec::new();
         if self.eat(TokenKind::Colon) {
-            traits.push(self.ident("a trait name")?);
-            while self.eat(TokenKind::Plus) {
-                traits.push(self.ident("a trait name")?);
-            }
+            traits = self.trait_list(Self::ident)?;
             if !self.at(TokenKind::LBrace) {
                 let missing = self.unexpected("`+` or `{` after trait name");
                 // With only the `{` missing, the trait list is still complete.
@@ -140,6 +138,29 @@ impl Parser<'_> {
         Ok((name, self.ident("a field name")?))
     }
 
+    fn diagram_decl(&mut self) -> Parsed<DiagramDecl> {
+        let start = self.bump().span;
+        let name = self.diagram_ident("a diagram name");
+        let mut nodes = Vec::new();
+        let mut wires = Vec::new();
+        self.body(start, Body::Diagram, |p| {
+            if p.at_word("node") {
+                nodes.push(p.node_clause()?);
+            } else if p.at_word("wire") {
+                wires.push(p.wire_clause()?);
+            } else {
+                return p.unexpected("a `node` or `wire` clause");
+            }
+            Ok(())
+        })?;
+        Ok(DiagramDecl {
+            name: name?,
+            nodes,
+            wires,
+            span: self.span_from(start),
+        })
+    }
+
     /// Parses `{ clause* }`, recovering after each faulty clause. Fails only if there is no body.
     /// `clause` must consume its own terminator through `end_clause`.
     fn body(
@@ -152,7 +173,11 @@ impl Parser<'_> {
         if !self.at(TokenKind::LBrace) {
             // Silent if the header already failed at this token.
             let missing: Parsed<()> = self.unexpected("`{`");
-            if !self.at_label() {
+            let clause_follows = match body {
+                Body::Quantities | Body::System => self.at_label(),
+                Body::Diagram => self.at_diagram_clause(),
+            };
+            if !clause_follows {
                 self.skip_until(|p| {
                     p.at(TokenKind::LBrace) || p.at(TokenKind::Semi) || p.at_body_end()
                 });
@@ -216,10 +241,11 @@ impl Parser<'_> {
         }
     }
 
-    /// Whether the cursor is at a clause label that is safe to resume at while skipping.
+    /// Whether the cursor is at the start of a clause that is safe to resume at while skipping.
     fn at_resumable_clause(&self, body: Body) -> bool {
         match body {
             Body::System => self.at_keyword_label(SYSTEM_CLAUSES),
+            Body::Diagram => self.at_diagram_clause(),
             Body::Quantities => {
                 self.at_keyword_label(&["regime"]) || (self.at_label() && self.at_line_start())
             }

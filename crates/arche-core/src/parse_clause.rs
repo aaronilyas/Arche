@@ -1,7 +1,7 @@
 //! Clause parsing for item bodies: quantities, equations and parameter lists, including terminators.
-//! Input: tokens from a `Parser`; outputs: `Parsed<QuantityDecl>`, `Parsed<Equation>` and `Vec<Param>`.
+//! Input: tokens from a `Parser`; outputs: `Parsed<QuantityDecl>`, `Parsed<Equation>`, `Vec<Param>` and trait lists.
 
-use crate::ast::{Equation, Param, QuantityDecl};
+use crate::ast::{Equation, Ident, Param, QuantityDecl};
 use crate::cursor::{Parsed, Parser, Reported};
 use crate::lexer::TokenKind;
 
@@ -15,6 +15,8 @@ pub(crate) enum Body {
     Quantities,
     /// `system`: only `params:` and `eq:` start a clause.
     System,
+    /// `diagram`: only `node name` and `wire name` start a clause.
+    Diagram,
 }
 
 impl Parser<'_> {
@@ -41,12 +43,25 @@ impl Parser<'_> {
             || match body {
                 Body::Quantities => self.at_label(),
                 Body::System => self.at_keyword_label(SYSTEM_CLAUSES),
+                Body::Diagram => self.at_diagram_clause(),
             };
         let result = self.unexpected(expected);
         if evident {
             return Ok(());
         }
         result
+    }
+
+    /// Parses `trait ('+' trait)*`, reading each name with `ident`.
+    pub fn trait_list(
+        &mut self,
+        ident: impl Fn(&mut Self, &str) -> Parsed<Ident>,
+    ) -> Parsed<Vec<Ident>> {
+        let mut traits = vec![ident(self, "a trait name")?];
+        while self.eat(TokenKind::Plus) {
+            traits.push(ident(self, "a trait name")?);
+        }
+        Ok(traits)
     }
 
     pub fn quantity(&mut self) -> Parsed<QuantityDecl> {

@@ -3,7 +3,7 @@
 
 use crate::ast::Ident;
 use crate::diagnostic::Diagnostic;
-use crate::lexer::{spelling_hint, tokenize, Token, TokenKind};
+use crate::lexer::{spelling_hint, tokenize, Token, TokenKind, DECIMAL_POINT_HINT};
 use crate::span::Span;
 
 /// Deepest allowed nesting of parentheses, unary minus, calls and unit groups.
@@ -18,7 +18,8 @@ pub(crate) struct Reported;
 
 pub(crate) type Parsed<T> = Result<T, Reported>;
 
-/// Parser state. Items live in `parser`, clauses in `parse_clause`, expressions in `parse_expr`, units in `parse_unit`.
+/// Parser state. Items live in `parser`, clauses in `parse_clause` and `parse_diagram`,
+/// expressions in `parse_expr`, units in `parse_unit`.
 pub(crate) struct Parser<'s> {
     source: &'s str,
     tokens: Vec<Token>,
@@ -71,7 +72,12 @@ impl<'s> Parser<'s> {
 
     /// The most recently consumed token.
     pub fn previous(&self) -> Option<Token> {
-        self.tokens.get(self.pos.checked_sub(1)?).copied()
+        self.previous_at(1)
+    }
+
+    /// The token consumed `behind` places before the current one.
+    pub fn previous_at(&self, behind: usize) -> Option<Token> {
+        self.tokens.get(self.pos.checked_sub(behind)?).copied()
     }
 
     /// Returns the span from `start` to the end of the last consumed token.
@@ -139,6 +145,7 @@ impl<'s> Parser<'s> {
             && self.previous().is_some_and(|t| t.kind == TokenKind::Star);
         let hint = match token.kind {
             TokenKind::Unknown => spelling_hint(self.text(token)),
+            TokenKind::Dot if self.touches_number() => Some(DECIMAL_POINT_HINT),
             _ if doubled_star => Some("use `^` for powers"),
             _ => None,
         };
@@ -150,6 +157,14 @@ impl<'s> Parser<'s> {
         )
     }
 
+    /// Whether a number directly precedes or follows the current token, without whitespace.
+    fn touches_number(&self) -> bool {
+        let (span, next) = (self.peek().span, self.peek_at(1));
+        let after = |t: Token| t.kind == TokenKind::Number && t.span.end == span.start;
+        self.previous().is_some_and(after)
+            || (next.kind == TokenKind::Number && next.span.start == span.end)
+    }
+
     /// Names a token for use in a message, shortening very long text.
     pub fn describe(&self, token: Token) -> String {
         let text = self.text(token);
@@ -159,7 +174,7 @@ impl<'s> Parser<'s> {
         };
         match token.kind {
             TokenKind::Eof => "end of input".to_owned(),
-            TokenKind::Trait | TokenKind::Field | TokenKind::System => {
+            TokenKind::Trait | TokenKind::Field | TokenKind::System | TokenKind::Diagram => {
                 format!("reserved word {quoted}")
             }
             _ => quoted,
@@ -179,8 +194,8 @@ impl<'s> Parser<'s> {
     }
 
     pub fn at_item_keyword(&self) -> bool {
-        use TokenKind::{Field, System, Trait};
-        matches!(self.peek().kind, Trait | Field | System)
+        use TokenKind::{Diagram, Field, System, Trait};
+        matches!(self.peek().kind, Trait | Field | System | Diagram)
     }
 
     /// Whether an item starts here. `field: V/m` does not count: that is a reserved word misused as a name.

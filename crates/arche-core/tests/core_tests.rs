@@ -108,6 +108,10 @@ fn all_error_variants_json_schema() {
             expression: "1 / 0".to_owned(),
             reason: "division by zero".to_owned(),
         },
+        ArcheError::DiagramPortDangling {
+            port: "R1.in".to_owned(),
+            direction: "input".to_owned(),
+        },
     ];
 
     for err in variants {

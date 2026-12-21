@@ -16,6 +16,8 @@ pub(crate) enum TokenKind {
     Field,
     #[token("system")]
     System,
+    #[token("diagram")]
+    Diagram,
     /// XID identifier, minus U+00B7 `·` so that `N·m` is reported instead of read as one name.
     #[regex(r"[\p{XID_Start}_][\p{XID_Continue}--\u{B7}]*")]
     Ident,
@@ -35,6 +37,10 @@ pub(crate) enum TokenKind {
     Semi,
     #[token(",")]
     Comma,
+    #[token(".")]
+    Dot,
+    #[token("->")]
+    Arrow,
     #[token("+")]
     Plus,
     #[token("-")]
@@ -123,6 +129,10 @@ pub(crate) fn tokenize(source: &str) -> Lexed {
     }
 }
 
+/// Hint for a `.` that touches a number, as in `.5` or `5.`.
+pub(crate) const DECIMAL_POINT_HINT: &str =
+    "a decimal point needs digits on both sides, e.g. `0.5`";
+
 /// Suggests the `.arc` spelling for the start of an `Unknown` token, if there is an obvious one.
 pub(crate) fn spelling_hint(text: &str) -> Option<&'static str> {
     Some(match text.chars().next()? {
@@ -130,12 +140,12 @@ pub(crate) fn spelling_hint(text: &str) -> Option<&'static str> {
         '·' | '⋅' | '×' | '∙' => "use `*` to multiply",
         '÷' | '∕' => "use `/` to divide",
         '−' | '–' | '—' => "use the ASCII `-`",
+        '→' => "use `->`",
         '≤' => "use `<=`",
         '≥' => "use `>=`",
         '≠' => "use `!=`",
         '&' | '∧' => "use `&&` to combine conditions",
         '|' | '∨' => "alternatives are not supported; conditions can only be combined with `&&`",
-        '.' => "a decimal point needs digits on both sides, e.g. `0.5`",
         _ => return None,
     })
 }

@@ -1,5 +1,5 @@
 //! Resolution of trait and field declarations into composed scopes with validity envelopes.
-//! Inputs: `&str` source, `&Program`; outputs: `BTreeMap<&str, Field>` and pushed `Diagnostic`s.
+//! Inputs: `&str` source, `&Program`; outputs: `Traits`, `BTreeMap<&str, Field>`, and pushed `Diagnostic`s.
 
 use crate::ast::{FieldDecl, Ident, Item, Program, QuantityDecl, UnitExpr};
 use crate::diagnostic::Diagnostic;
@@ -21,29 +21,60 @@ pub struct Field {
 }
 
 /// A quantity declaration with its dimension, or `None` if its unit is erroneous.
-type Declared<'a> = (&'a Ident, Option<Dimension>);
+pub type Declared<'a> = (&'a Ident, Option<Dimension>);
 
-/// Checks all traits and fields and returns the fields by name; first definitions win.
-pub fn resolve_fields<'a>(
+/// The quantities of every trait by the trait's name, in declaration order and without repeated names.
+pub type Traits<'a> = BTreeMap<&'a str, Vec<Declared<'a>>>;
+
+/// Checks all traits and returns them by name; first definitions win.
+pub fn resolve_traits<'a>(
     source: &str,
     program: &'a Program,
     diagnostics: &mut Vec<Diagnostic>,
-) -> BTreeMap<&'a str, Field> {
-    let mut traits: BTreeMap<&str, Vec<Declared>> = BTreeMap::new();
+) -> Traits<'a> {
+    let mut traits = Traits::new();
     for item in &program.items {
         if let Item::Trait(decl) = item {
             let quantities = declare(source, &decl.quantities, diagnostics);
             traits.entry(&decl.name.name).or_insert(quantities);
         }
     }
+    traits
+}
+
+/// Checks all fields and returns them by name; first definitions win.
+pub fn resolve_fields<'a>(
+    source: &str,
+    program: &'a Program,
+    traits: &Traits,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> BTreeMap<&'a str, Field> {
     let mut fields = BTreeMap::new();
     for item in &program.items {
         if let Item::Field(decl) = item {
-            let field = compose(source, decl, &traits, diagnostics);
+            let field = compose(source, decl, traits, diagnostics);
             fields.entry(decl.name.name.as_str()).or_insert(field);
         }
     }
     fields
+}
+
+/// Returns the quantities of the trait that `target` refers to, or reports that it is not defined.
+pub fn find_trait<'t, 'a>(
+    traits: &'t Traits<'a>,
+    target: &Ident,
+    reference: &Ident,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<&'t [Declared<'a>]> {
+    let quantities = traits.get(reference.name.as_str());
+    if quantities.is_none() {
+        let error = ArcheError::TraitMissing {
+            target: target.name.clone(),
+            missing_trait: reference.name.clone(),
+        };
+        diagnostics.push(Diagnostic::new(error, reference.span));
+    }
+    quantities.map(Vec::as_slice)
 }
 
 /// Reports every definition whose name was already defined earlier in `names`.
@@ -90,6 +121,14 @@ pub fn redeclaration(name: &str, expected: Dimension, found: Dimension) -> Arche
     }
 }
 
+/// The error for a `name` that is not a known `expected`, such as a field or a port.
+pub fn unresolved(name: &str, expected: &str) -> ArcheError {
+    ArcheError::UnresolvedName {
+        name: name.to_owned(),
+        expected: expected.to_owned(),
+    }
+}
+
 /// Resolves one declaration block, dropping repeated names after reporting them.
 fn declare<'a>(
     source: &str,
@@ -111,7 +150,7 @@ fn declare<'a>(
 fn compose(
     source: &str,
     decl: &FieldDecl,
-    traits: &BTreeMap<&str, Vec<Declared>>,
+    traits: &Traits,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Field {
     let mut scope = Scope {
@@ -119,13 +158,8 @@ fn compose(
         ..Scope::default()
     };
     for reference in &decl.traits {
-        let Some(quantities) = traits.get(reference.name.as_str()) else {
+        let Some(quantities) = find_trait(traits, &decl.name, reference, diagnostics) else {
             scope.complete = false;
-            let error = ArcheError::TraitMissing {
-                target: decl.name.name.clone(),
-                missing_trait: reference.name.clone(),
-            };
-            diagnostics.push(Diagnostic::new(error, reference.span));
             continue;
         };
         for quantity in quantities {

@@ -1,8 +1,9 @@
 //! End-to-end static verification of `.arc` source: parse, then check.
-//! Input: `&str` source; output: `VerificationReport` (`Status`, `Vec<Diagnostic>`, `Vec<OracleObligation>`).
+//! Input: `&str` source; output: `VerificationReport` (`Status`, `Vec<Diagnostic>`, `Vec<OracleObligation>`, `Vec<ConservationObligation>`).
 
 use crate::checker::{check, CheckOutcome};
 use crate::diagnostic::Diagnostic;
+use crate::diagram::ConservationObligation;
 use crate::parser::{parse, ParseOutcome};
 use crate::regime::OracleObligation;
 use serde::{Deserialize, Serialize};
@@ -10,9 +11,10 @@ use serde::{Deserialize, Serialize};
 /// The overall verdict on a source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
-    /// Names resolve, dimensions agree, and every system is statically inside its field's regime.
+    /// Names resolve, dimensions agree, every system is statically inside its field's regime, and every
+    /// diagram is well wired without conservation claims.
     Verified,
-    /// No errors, but some regime constraints await an oracle.
+    /// No errors, but some regime constraints or conservation claims await an oracle.
     Conditional,
     /// At least one error.
     Rejected,
@@ -24,7 +26,10 @@ pub struct VerificationReport {
     pub status: Status,
     /// Errors in source order. Syntax errors suppress semantic ones, which would be spurious.
     pub diagnostics: Vec<Diagnostic>,
+    /// Regime constraints that could not be decided statically.
     pub obligations: Vec<OracleObligation>,
+    /// Balances claimed by diagram nodes, which are never decided statically.
+    pub conservation: Vec<ConservationObligation>,
 }
 
 /// Parses and statically checks `source`.
@@ -43,7 +48,7 @@ pub fn verify_source(source: &str) -> VerificationReport {
     };
     let status = if !outcome.diagnostics.is_empty() {
         Status::Rejected
-    } else if !outcome.obligations.is_empty() {
+    } else if !(outcome.obligations.is_empty() && outcome.conservation.is_empty()) {
         Status::Conditional
     } else {
         Status::Verified
@@ -52,5 +57,6 @@ pub fn verify_source(source: &str) -> VerificationReport {
         status,
         diagnostics: outcome.diagnostics,
         obligations: outcome.obligations,
+        conservation: outcome.conservation,
     }
 }

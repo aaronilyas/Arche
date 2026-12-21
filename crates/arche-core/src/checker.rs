@@ -1,9 +1,10 @@
-//! Static semantic checker: names, dimensions, and regimes of a parsed program.
-//! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (sorted `Diagnostic`s and `OracleObligation`s).
+//! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
+//! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (sorted `Diagnostic`s, `OracleObligation`s, `ConservationObligation`s).
 
 use crate::ast::{Constraint, Ident, Item, Program, SystemDecl};
-use crate::declarations::{report_duplicates, resolve_fields, Field};
+use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unresolved, Field};
 use crate::diagnostic::Diagnostic;
+use crate::diagram::{check_diagram, ConservationObligation};
 use crate::error::ArcheError;
 use crate::infer::Inference;
 use crate::params::bind_params;
@@ -13,14 +14,16 @@ use crate::span::Span;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// The result of checking a program: names, dimensions, and regimes hold statically only if both lists
-/// are empty. Whether equations hold numerically is never checked.
+/// The result of checking a program: names, dimensions, regimes, and diagrams hold statically only if all
+/// lists are empty. Whether equations hold numerically is never checked.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CheckOutcome {
     /// Errors in source order, without duplicates.
     pub diagnostics: Vec<Diagnostic>,
     /// Constraints left undecided, by system and then by constraint in source order.
     pub obligations: Vec<OracleObligation>,
+    /// Balances claimed by diagram nodes, by diagram, node, and conserved quantity in source order.
+    pub conservation: Vec<ConservationObligation>,
 }
 
 /// Checks `program`, which must have been parsed from `source`.
@@ -31,12 +34,25 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
     report_duplicates("trait", names(trait_name), diagnostics);
     report_duplicates("field", names(field_name), diagnostics);
     report_duplicates("system", names(system_name), diagnostics);
+    report_duplicates("diagram", names(diagram_name), diagnostics);
 
-    let fields = resolve_fields(source, program, diagnostics);
+    let traits = resolve_traits(source, program, diagnostics);
+    let fields = resolve_fields(source, program, &traits, diagnostics);
+    let mut diagrams = BTreeSet::new();
     for item in &program.items {
-        if let Item::System(system) = item {
-            let field = fields.get(system.field.name.as_str());
-            check_system(source, system, field, &mut outcome);
+        match item {
+            Item::System(system) => {
+                let field = fields.get(system.field.name.as_str());
+                check_system(source, system, field, &mut outcome);
+            }
+            Item::Diagram(diagram) => {
+                let balances = check_diagram(source, diagram, &traits, &mut outcome.diagnostics);
+                // Balances refer to a diagram by name, so only its first definition contributes any.
+                if diagrams.insert(&diagram.name.name) {
+                    outcome.conservation.extend(balances);
+                }
+            }
+            Item::Trait(_) | Item::Field(_) => {}
         }
     }
 
@@ -182,13 +198,6 @@ fn obligation(
     }
 }
 
-fn unresolved(name: &str, expected: &str) -> ArcheError {
-    ArcheError::UnresolvedName {
-        name: name.to_owned(),
-        expected: expected.to_owned(),
-    }
-}
-
 fn trait_name(item: &Item) -> Option<&Ident> {
     match item {
         Item::Trait(decl) => Some(&decl.name),
@@ -206,6 +215,13 @@ fn field_name(item: &Item) -> Option<&Ident> {
 fn system_name(item: &Item) -> Option<&Ident> {
     match item {
         Item::System(decl) => Some(&decl.name),
+        _ => None,
+    }
+}
+
+fn diagram_name(item: &Item) -> Option<&Ident> {
+    match item {
+        Item::Diagram(decl) => Some(&decl.name),
         _ => None,
     }
 }

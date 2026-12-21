@@ -6,7 +6,7 @@ use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 /// Schema version for serialized [`ArcheError`] JSON payloads.
-pub const ERROR_SCHEMA_VERSION: &str = "1.1.0";
+pub const ERROR_SCHEMA_VERSION: &str = "1.2.0";
 
 #[derive(Serialize)]
 struct ArcheErrorWireRef<'a> {
@@ -154,6 +154,12 @@ define_arche_errors! {
     InvalidExpression {
         expression: String,
         reason: String,
+    },
+    #[code("E0010")]
+    #[error("required {direction} port `{port}` is not connected")]
+    DiagramPortDangling {
+        port: String,
+        direction: String,
     },
 }
 

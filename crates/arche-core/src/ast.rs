@@ -15,6 +15,7 @@ pub enum Item {
     Trait(TraitDecl),
     Field(FieldDecl),
     System(SystemDecl),
+    Diagram(DiagramDecl),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +50,59 @@ pub struct SystemDecl {
     pub field: Ident,
     pub params: Vec<Param>,
     pub equations: Vec<Equation>,
+    pub span: Span,
+}
+
+/// `diagram Name { node ...; wire ...; ... }` — an open system: a hypergraph of typed ports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagramDecl {
+    pub name: Ident,
+    pub nodes: Vec<NodeDecl>,
+    pub wires: Vec<WireDecl>,
+    pub span: Span,
+}
+
+/// `node Name : TraitA + TraitB (port, ...)` — a component, the traits it carries and its ports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeDecl {
+    pub name: Ident,
+    pub traits: Vec<Ident>,
+    pub ports: Vec<PortDecl>,
+    pub span: Span,
+}
+
+/// `in name: tag` or `optional out name: tag`; an unnamed port is named `in` or `out`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortDecl {
+    /// For an unnamed port, the span is that of its direction keyword.
+    pub name: Ident,
+    pub direction: PortDirection,
+    /// `false` if marked `optional`: the port may be left unconnected.
+    pub required: bool,
+    /// A unit, or a single symbol naming a dimension (`Voltage`); the parser does not tell them apart.
+    pub tag: UnitExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PortDirection {
+    Input,
+    Output,
+}
+
+/// `wire a.x, b.y -> c.z, d.w` — one hyperedge joining all listed ports; both sides are non-empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WireDecl {
+    pub sources: Vec<PortRef>,
+    pub targets: Vec<PortRef>,
+    pub span: Span,
+}
+
+/// `node.port`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortRef {
+    pub node: Ident,
+    pub port: Ident,
     pub span: Span,
 }
 
