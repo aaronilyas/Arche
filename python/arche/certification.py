@@ -3,6 +3,7 @@ Inputs: source `str` or sequence of `str`s, timeout `float`, optional `max_worke
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -11,6 +12,8 @@ from arche._native import verify, verify_batch
 from arche.oracles.conservation_oracle import discharge_conservation
 from arche.oracles.scipy_oracle import check_numerical_consistency
 from arche.oracles.sympy_oracle import Certificate, discharge_batch
+
+SearchPaths = Sequence[str | os.PathLike[str]] | None
 
 
 @dataclass(frozen=True)
@@ -33,9 +36,10 @@ def certify(
     *,
     max_workers: int | None = None,
     system_bindings: Mapping[str, Any] | None = None,
+    search_paths: SearchPaths = None,
 ) -> Certification:
     """Verifies `source` and discharges regime, conservation, and equation-consistency obligations."""
-    report = verify(source)
+    report = verify(source, search_paths=search_paths)
     if report["status"] == "Rejected":
         return Certification(False, report, (), (), ())
     certificates = discharge_batch(report["obligations"], timeout=timeout, max_workers=max_workers)
@@ -57,6 +61,8 @@ def certify_batch(
     sources: Sequence[str],
     timeout: float = 5.0,
     max_workers: int | None = None,
+    *,
+    search_paths: SearchPaths = None,
 ) -> list[Certification]:
     """Verifies a batch of `.arc` sources in Rust, then discharges all accepted obligations concurrently."""
     if not timeout > 0:
@@ -67,7 +73,7 @@ def certify_batch(
         return []
 
     source_list = list(sources)
-    reports = verify_batch(source_list)
+    reports = verify_batch(source_list, search_paths=search_paths)
     flat_obligations: list[dict[str, Any]] = []
     slices: list[tuple[int, int] | None] = []
     for report in reports:

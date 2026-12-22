@@ -4,6 +4,7 @@
 // ports of each dimension declared here balance.
 trait Conserves {
     J: mol/m^2/s;   // molar flux
+    I: A;           // electric current
 }
 
 // A species spreads through a medium.
@@ -16,4 +17,19 @@ trait HasDiffusion {
 trait HasFreeEnergy {
     mu: J/mol;      // chemical potential, the molar free energy of the species
     T: K;           // absolute temperature
+}
+
+// Thermal state shared by thermodynamic and heat-transfer models.
+trait HasTemperature {
+    T: K;           // absolute temperature
+}
+
+// Inertial mass shared by mechanical systems.
+trait HasMass {
+    m: kg;          // inertial mass
+}
+
+// Characteristic macroscopic length scale.
+trait HasContinuum {
+    L: m;           // macroscopic length scale
 }
