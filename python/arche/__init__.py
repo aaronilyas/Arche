@@ -1,10 +1,20 @@
-"""Public Python API of Arche: static verification of `.arc` sources, oracle certification, RL scoring, and simulation.
-Inputs: source `str`, file paths, reports; outputs: version `str`, report `dict`s, `Certification`, `Certificate`, `ErrorSignal`, `StepResult`."""
+"""Public Python API of Arche: verification, certification, RL environments, simulation, and error-gated training.
+Inputs: `.arc` sources, paths, scenarios, states; outputs: reports, `Certification`, `ErrorSignal`, `StepResult`, `UpdateRecord`."""
 
 from typing import TYPE_CHECKING, Any
 
 from arche._native import verify, verify_batch, version
 from arche.certification import Certification, certify, certify_batch
+from arche.env import (
+    CodeObservation,
+    CodeRepairEnv,
+    CodeStepResult,
+    CurriculumGenerator,
+    NextStateEnv,
+    Scenario,
+    StateObservation,
+    StateStepResult,
+)
 from arche.library import load
 from arche.oracles.sympy_oracle import Certificate
 from arche.scoring import (
@@ -14,22 +24,36 @@ from arche.scoring import (
     score_verification,
 )
 from arche.sim import CompiledSystem, StepResult, SystemSimulator, compile_system
+from arche.trainer import ReplayBuffer, Transition
 
 if TYPE_CHECKING:
     from arche.sim import DifferentiableStep, DifferentiableSystem
+    from arche.trainer import ErrorGatedTrainer, UpdateRecord
 
 __version__: str = version()
 
 __all__ = [
     "Certificate",
     "Certification",
+    "CodeObservation",
+    "CodeRepairEnv",
+    "CodeStepResult",
     "CompiledSystem",
+    "CurriculumGenerator",
     "DifferentiableStep",
     "DifferentiableSystem",
+    "ErrorGatedTrainer",
     "ErrorSignal",
+    "NextStateEnv",
+    "ReplayBuffer",
+    "Scenario",
     "SpanPenalty",
+    "StateObservation",
+    "StateStepResult",
     "StepResult",
     "SystemSimulator",
+    "Transition",
+    "UpdateRecord",
     "__version__",
     "certify",
     "certify_batch",
@@ -44,9 +68,13 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
-    # Deferred by `arche.sim`, so that PyTorch is imported only if it is used.
+    # Defer PyTorch-dependent classes so `import arche` stays fast without loading torch.
     if name in ("DifferentiableStep", "DifferentiableSystem"):
         from arche import sim
 
         return getattr(sim, name)
+    if name in ("ErrorGatedTrainer", "UpdateRecord"):
+        from arche import trainer
+
+        return getattr(trainer, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
