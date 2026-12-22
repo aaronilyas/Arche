@@ -19,11 +19,9 @@ pub struct ParseOutcome {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Parses `.arc` source. Never fails outright: errors are collected and parsing resumes after each.
-///
-/// See `Parser::unit_suffix` for how far a unit extends after a number (`2 m/L` versus `2 m / L`).
-pub fn parse(source: &str) -> ParseOutcome {
-    let mut parser = Parser::new(source);
+/// Parses the part of `source` from byte `base` on, giving lines and columns relative to `base`.
+pub(crate) fn parse_from(source: &str, base: usize) -> ParseOutcome {
+    let mut parser = Parser::new(source, base);
     let program = parser.program();
     let mut diagnostics = parser.diagnostics;
     diagnostics.sort_by_key(|d| d.span.start.offset);
@@ -31,6 +29,13 @@ pub fn parse(source: &str) -> ParseOutcome {
         program,
         diagnostics,
     }
+}
+
+/// Parses `.arc` source. Never fails outright: errors are collected and parsing resumes after each.
+///
+/// See `Parser::unit_suffix` for how far a unit extends after a number (`2 m/L` versus `2 m / L`).
+pub fn parse(source: &str) -> ParseOutcome {
+    parse_from(source, 0)
 }
 
 impl Parser<'_> {
@@ -42,7 +47,9 @@ impl Parser<'_> {
                 TokenKind::Field => self.field_decl().map(Item::Field),
                 TokenKind::System => self.system_decl().map(Item::System),
                 TokenKind::Diagram => self.diagram_decl().map(Item::Diagram),
-                _ => self.unexpected("`trait`, `field`, `system` or `diagram`"),
+                _ if self.at_word("import") => self.import_decl().map(Item::Import),
+                _ if self.at_word("fn") => self.fn_decl().map(Item::Function),
+                _ => self.unexpected("`import`, `trait`, `field`, `system`, `diagram` or `fn`"),
             };
             match item {
                 Ok(item) => items.push(item),

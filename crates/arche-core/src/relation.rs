@@ -1,8 +1,9 @@
 //! Machine form of comparisons and equations for oracles: SI-only postfix code, free of units and syntax.
-//! Inputs: `&str` source, `&Expr` sides, `CmpOp`; outputs: `Result<Relation, Vec<Diagnostic>>` of `Instruction`s.
+//! Inputs: `&str` source, reduced `&Expr` sides, `CmpOp`; outputs: `Result<Relation, Vec<Diagnostic>>` of `Instruction`s.
 
 use crate::ast::{BinaryOp, CmpOp, Expr, ExprKind};
 use crate::diagnostic::Diagnostic;
+use crate::error::ArcheError;
 use crate::quantity::resolve_unit;
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +35,8 @@ pub struct Relation {
 }
 
 impl Relation {
-    /// Lowers a comparison parsed from `source`. Fails only on units that dimension inference rejects.
+    /// Lowers a comparison parsed from `source`. Fails only on units that type inference rejects, and on
+    /// expressions that `symbolic::Reducer` has not reduced to scalar arithmetic.
     pub fn lower(source: &str, lhs: &Expr, op: CmpOp, rhs: &Expr) -> Result<Self, Vec<Diagnostic>> {
         Ok(Self {
             lhs: lower(source, lhs)?,
@@ -93,6 +95,13 @@ fn push(source: &str, expr: &Expr, code: &mut Vec<Instruction>) -> Result<(), Ve
                 push(source, arg, code)?;
             }
             code.push(Instruction::Call(function.name.clone()));
+        }
+        _ => {
+            let error = ArcheError::InvalidExpression {
+                expression: expr.span.slice(source).to_owned(),
+                reason: "not reduced to scalar arithmetic".to_owned(),
+            };
+            return Err(vec![Diagnostic::new(error, expr.span)]);
         }
     }
     Ok(())

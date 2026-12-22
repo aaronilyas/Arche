@@ -6,7 +6,7 @@ use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 /// Schema version for serialized [`ArcheError`] JSON payloads.
-pub const ERROR_SCHEMA_VERSION: &str = "1.3.0";
+pub const ERROR_SCHEMA_VERSION: &str = "1.4.0";
 
 #[derive(Serialize)]
 struct ArcheErrorWireRef<'a> {
@@ -174,6 +174,25 @@ define_arche_errors! {
         lhs_si: f64,
         rhs_si: f64,
         margin: f64,
+    },
+    #[code("E0012")]
+    #[error("cannot import `{module}`: {reason}")]
+    ImportFailed {
+        module: String,
+        reason: String,
+    },
+    #[code("E0013")]
+    #[error("type mismatch in `{operation}`: expected `{expected}`, found `{found}`")]
+    TypeMismatch {
+        operation: String,
+        expected: String,
+        found: String,
+    },
+    #[code("E0014")]
+    #[error("runtime error in `{expression}`: {reason}")]
+    RuntimeFailed {
+        expression: String,
+        reason: String,
     },
 }
 

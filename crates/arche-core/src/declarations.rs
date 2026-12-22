@@ -1,13 +1,15 @@
 //! Resolution of trait and field declarations into composed scopes with validity envelopes.
-//! Inputs: `&str` source, `&Program`; outputs: `Traits`, `BTreeMap<&str, Field>`, and pushed `Diagnostic`s.
+//! Inputs: `Context`, `&Program`; outputs: `Traits`, `BTreeMap<&str, Field>`, and pushed `Diagnostic`s.
 
 use crate::ast::{FieldDecl, Ident, Item, Program, QuantityDecl, UnitExpr};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::quantity::resolve_unit;
 use crate::regime::{ValidityEnvelope, Verdict};
-use crate::scope::{Binding, Scope, Symbol};
+use crate::scope::{Binding, Scope};
+use crate::signature::Context;
 use crate::span::Span;
+use crate::types::{Typing, ValueType};
 use crate::units::Dimension;
 use std::collections::BTreeMap;
 
@@ -20,8 +22,8 @@ pub struct Field {
     pub regime_errors: Vec<Diagnostic>,
 }
 
-/// A quantity declaration with its dimension, or `None` if its unit is erroneous.
-pub type Declared<'a> = (&'a Ident, Option<Dimension>);
+/// A quantity declaration with its type, or `None` if its unit is erroneous.
+pub type Declared<'a> = (&'a Ident, Option<ValueType>);
 
 /// The quantities of every trait by the trait's name, in declaration order and without repeated names.
 pub type Traits<'a> = BTreeMap<&'a str, Vec<Declared<'a>>>;
@@ -44,7 +46,7 @@ pub fn resolve_traits<'a>(
 
 /// Checks all fields and returns them by name; first definitions win.
 pub fn resolve_fields<'a>(
-    source: &str,
+    context: Context,
     program: &'a Program,
     traits: &Traits,
     diagnostics: &mut Vec<Diagnostic>,
@@ -52,7 +54,7 @@ pub fn resolve_fields<'a>(
     let mut fields = BTreeMap::new();
     for item in &program.items {
         if let Item::Field(decl) = item {
-            let field = compose(source, decl, traits, diagnostics);
+            let field = compose(context, decl, traits, diagnostics);
             fields.entry(decl.name.name.as_str()).or_insert(field);
         }
     }
@@ -112,14 +114,10 @@ pub fn unit_dimension(
     }
 }
 
-/// The error for declaring `name` again with another dimension.
-pub fn redeclaration(name: &str, expected: Dimension, found: Dimension) -> ArcheError {
-    ArcheError::UnitMismatch {
-        operation: format!("declaration of {name}"),
-        expected,
-        found,
-        distance: expected.l1_distance(found),
-    }
+/// The error for declaring `name` again with another type.
+pub fn redeclaration(name: &str, expected: ValueType, found: ValueType) -> ArcheError {
+    let operation = format!("declaration of {name}");
+    Typing::from(expected).conflict(&operation, Typing::from(found))
 }
 
 /// The error for a `name` that is not a known `expected`, such as a field or a port.
@@ -140,16 +138,16 @@ fn declare<'a>(
     let mut seen = BTreeMap::new();
     let mut declared = Vec::new();
     for quantity in quantities {
-        let dimension = unit_dimension(source, &quantity.unit, diagnostics);
+        let ty = ValueType::resolve(source, &quantity.ty, diagnostics);
         if seen.insert(&quantity.name.name, ()).is_none() {
-            declared.push((&quantity.name, dimension));
+            declared.push((&quantity.name, ty));
         }
     }
     declared
 }
 
 fn compose(
-    source: &str,
+    context: Context,
     decl: &FieldDecl,
     traits: &Traits,
     diagnostics: &mut Vec<Diagnostic>,
@@ -167,7 +165,7 @@ fn compose(
             add(&mut scope, quantity, reference.span, diagnostics);
         }
     }
-    for quantity in declare(source, &decl.quantities, diagnostics) {
+    for quantity in declare(context.source, &decl.quantities, diagnostics) {
         add(&mut scope, &quantity, quantity.0.span, diagnostics);
     }
 
@@ -175,7 +173,7 @@ fn compose(
         constraints: decl.regimes.clone(),
     };
     let regime_errors: Vec<_> = envelope
-        .evaluate(source, &scope)
+        .evaluate(context, &scope)
         .filter_map(|(_, verdict)| match verdict {
             Verdict::IllFormed(errors) => Some(errors),
             _ => None,
@@ -191,23 +189,17 @@ fn compose(
 }
 
 /// Adds a quantity to a field's scope; a conflict with an earlier declaration is reported at `at`.
-fn add(
-    scope: &mut Scope,
-    (name, dimension): &Declared,
-    at: Span,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    let symbol = scope.symbols.entry(name.name.clone()).or_insert(Symbol {
-        dimension: *dimension,
-        binding: Binding::Symbolic,
-        span: name.span,
-    });
-    match (symbol.dimension, *dimension) {
+fn add(scope: &mut Scope, (name, ty): &Declared, at: Span, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(symbol) = scope.symbols.get(&name.name).copied() else {
+        scope.declare(&name.name, *ty, &[Binding::Symbolic], name.span);
+        return;
+    };
+    match (symbol.ty, *ty) {
         (Some(expected), Some(found)) if expected != found => {
             let error = redeclaration(&name.name, expected, found);
             diagnostics.push(Diagnostic::new(error, at).with_related(symbol.span));
         }
-        (None, Some(_)) => symbol.dimension = *dimension,
+        (None, Some(_)) => scope.declare(&name.name, *ty, &[Binding::Symbolic], symbol.span),
         _ => {}
     }
 }

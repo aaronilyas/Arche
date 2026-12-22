@@ -1,7 +1,9 @@
 """Types of the Rust extension module (`arche._native`).
-Inputs: `.arc` source `str`s; outputs: version `str`, serialised `VerificationReportDict`s."""
+Inputs: `.arc` source `str`s, search paths, and run inputs; outputs: version `str`, `VerificationReportDict`s, `RunOutcomeDict`s."""
 
-from typing import Any, Literal, TypedDict
+import os
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal, NotRequired, TypedDict
 
 class PositionDict(TypedDict):
     offset: int
@@ -19,11 +21,17 @@ class ErrorPayloadDict(TypedDict):
     message: str
     details: dict[str, Any]
 
+class OriginDict(TypedDict):
+    module: str
+    span: SpanDict
+
 class DiagnosticDict(TypedDict):
     error: ErrorPayloadDict
     span: SpanDict
     related: SpanDict | None
     severity: float
+    # Where in an imported module the error is; `span` is then that of the import.
+    origin: NotRequired[OriginDict]
 
 class CategoryMetricDict(TypedDict):
     count: int
@@ -79,6 +87,27 @@ class VerificationReportDict(TypedDict):
     conservation: list[dict[str, Any]]
     system_equations: list[SystemEquationsDict]
 
+class RuntimeValueDict(TypedDict):
+    kind: Literal["Scalar", "Vector", "Matrix", "Bool"]
+    # In SI base units; a matrix is a list of rows.
+    value: float | list[float] | list[list[float]] | bool
+    # SI exponents in the order m, kg, s, A, K, mol, cd; `None` for a bool.
+    dimension: list[int] | None
+
+class RunOutcomeDict(TypedDict):
+    # `None` if and only if there are diagnostics.
+    value: RuntimeValueDict | None
+    diagnostics: list[DiagnosticDict]
+
+# The bundled standard library is always searched after `search_paths`.
+SearchPaths = Sequence[str | os.PathLike[str]] | None
+
 def version() -> str: ...
-def verify(source: str) -> VerificationReportDict: ...
-def verify_batch(sources: list[str]) -> list[VerificationReportDict]: ...
+def verify(source: str, search_paths: SearchPaths = None) -> VerificationReportDict: ...
+def verify_batch(sources: list[str], search_paths: SearchPaths = None) -> list[VerificationReportDict]: ...
+def run(
+    source: str,
+    entry: str,
+    inputs: Mapping[str, Any] | None = None,
+    search_paths: SearchPaths = None,
+) -> RunOutcomeDict: ...

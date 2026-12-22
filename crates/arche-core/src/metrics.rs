@@ -41,7 +41,9 @@ impl ErrorMetrics {
             metrics.total_severity += severity;
             match &diagnostic.error {
                 ArcheError::SyntaxError { .. } => metrics.syntax.add(severity),
-                ArcheError::UnitMismatch { .. } => metrics.dimension.add(severity),
+                ArcheError::UnitMismatch { .. } | ArcheError::TypeMismatch { .. } => {
+                    metrics.dimension.add(severity);
+                }
                 ArcheError::RegimeViolated { .. } | ArcheError::OracleFailed { .. } => {
                     metrics.regime.add(severity);
                 }
@@ -50,9 +52,12 @@ impl ErrorMetrics {
                     metrics.diagram.add(severity);
                 }
                 ArcheError::TraitMissing { .. }
+                | ArcheError::ImportFailed { .. }
                 | ArcheError::UnresolvedName { .. }
                 | ArcheError::DuplicateDefinition { .. } => metrics.name.add(severity),
-                ArcheError::InvalidExpression { .. } => metrics.expression.add(severity),
+                ArcheError::InvalidExpression { .. } | ArcheError::RuntimeFailed { .. } => {
+                    metrics.expression.add(severity);
+                }
             }
         }
         metrics
@@ -78,7 +83,11 @@ pub fn error_severity(error: &ArcheError) -> f64 {
         ArcheError::TraitMissing { .. }
         | ArcheError::UnresolvedName { .. }
         | ArcheError::InvalidExpression { .. }
-        | ArcheError::OracleFailed { .. } => 1.0,
+        | ArcheError::OracleFailed { .. }
+        | ArcheError::ImportFailed { .. }
+        | ArcheError::RuntimeFailed { .. } => 1.0,
+        // As severe as the smallest dimensional error: no smaller change can repair it.
+        ArcheError::TypeMismatch { .. } => distance_severity(1),
     }
 }
 

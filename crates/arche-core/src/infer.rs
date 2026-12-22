@@ -1,171 +1,246 @@
-//! Dimension inference over expressions, reporting unit mismatches, unknown names, and invalid calls.
-//! Inputs: `&Expr`, `&Scope`, `&str` source; outputs: `Option<Dimension>` (`None` is unconstrained) and pushed `Diagnostic`s.
+//! Type inference over expressions: shape and SI dimension together, reporting mismatches and unknown names.
+//! Inputs: `&Expr`, `Context`, `&Scope`, `Geometry`; outputs: `Typing` and pushed `Diagnostic`s.
 
-use crate::ast::{BinaryOp, Expr, ExprKind, Ident};
+use crate::ast::{BinaryOp, CmpOp, Expr, ExprKind, LogicOp};
+use crate::declarations::unresolved;
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
-use crate::functions::{lookup, Function};
+use crate::geometry::Geometry;
 use crate::quantity::resolve_unit;
 use crate::scope::Scope;
+use crate::signature::Context;
 use crate::span::Span;
+use crate::types::{Shape, Typing};
 use crate::units::Dimension;
 
-/// Inference context. `None` results come only from bare zeros, undeclared quantities, and reported errors.
+/// Inference context. Calls, vectors, and indices are typed in `infer_call`, blocks and `if` in
+/// `infer_block`.
+///
+/// Dimensions are left open only for bare zeros, and types for undeclared quantities and reported errors.
 pub struct Inference<'a> {
-    pub source: &'a str,
+    pub context: Context<'a>,
     pub scope: &'a Scope,
+    pub geometry: Geometry,
     /// Whether undeclared quantities are errors; otherwise they are unconstrained.
     pub report_undeclared: bool,
+    /// The type that `return` must have, or `None` where there can be none.
+    pub returns: Option<Typing>,
     pub diagnostics: &'a mut Vec<Diagnostic>,
 }
 
+impl<'a> Inference<'a> {
+    /// Inference outside of a function; undeclared quantities are errors if `scope` is complete.
+    pub fn new(
+        context: Context<'a>,
+        scope: &'a Scope,
+        geometry: Geometry,
+        diagnostics: &'a mut Vec<Diagnostic>,
+    ) -> Self {
+        Self {
+            context,
+            scope,
+            geometry,
+            report_undeclared: scope.complete,
+            returns: None,
+            diagnostics,
+        }
+    }
+}
+
 impl Inference<'_> {
-    /// Infers the dimension of `expr`.
-    pub fn infer(&mut self, expr: &Expr) -> Option<Dimension> {
+    /// Infers the type of `expr`.
+    pub fn infer(&mut self, expr: &Expr) -> Typing {
         match &expr.kind {
             ExprKind::Literal { unit: None, value } => {
-                (*value != 0.0).then_some(Dimension::DIMENSIONLESS)
+                Typing::scalar((*value != 0.0).then_some(Dimension::DIMENSIONLESS))
             }
             ExprKind::Literal {
                 unit: Some(unit), ..
-            } => match resolve_unit(self.source, unit) {
-                Ok(quantity) => Some(quantity.dimension),
+            } => match resolve_unit(self.context.source, unit) {
+                Ok(quantity) => Typing::scalar(Some(quantity.dimension)),
                 Err(diagnostics) => {
                     self.diagnostics.extend(diagnostics);
-                    None
+                    Typing::Unknown
                 }
             },
+            ExprKind::Bool(_) => Typing::Bool,
             ExprKind::Symbol(name) => self.symbol(name, expr.span),
-            ExprKind::Neg(inner) => self.infer(inner),
+            ExprKind::Neg(inner) => {
+                let ty = self.infer(inner);
+                self.numeric("-", ty, inner.span)
+            }
+            ExprKind::Not(inner) => self.condition("!", inner),
             ExprKind::Binary { op, lhs, rhs } => match op {
-                BinaryOp::Add => self.matching("+", lhs, rhs),
-                BinaryOp::Sub => self.matching("-", lhs, rhs),
-                BinaryOp::Mul => {
-                    let (lhs, rhs) = (self.factor(lhs), self.factor(rhs));
-                    self.checked(expr, lhs?.checked_mul(rhs?))
+                BinaryOp::Add | BinaryOp::Sub => {
+                    let operation = if *op == BinaryOp::Add { "+" } else { "-" };
+                    let ty = self.matching(operation, lhs, rhs);
+                    self.numeric(operation, ty, expr.span)
                 }
-                BinaryOp::Div => {
-                    let (lhs, rhs) = (self.factor(lhs), self.factor(rhs));
-                    self.checked(expr, lhs?.checked_div(rhs?))
-                }
+                BinaryOp::Mul | BinaryOp::Div => self.product(expr, *op, lhs, rhs),
             },
             ExprKind::Pow { base, exponent } => {
-                let base = self.factor(base);
+                let ty = self.factor(base);
+                let Some(dimension) = self.scalar("^", ty, base.span) else {
+                    return Typing::Unknown;
+                };
                 if *exponent == 0 {
-                    return Some(Dimension::DIMENSIONLESS);
+                    return Typing::scalar(Some(Dimension::DIMENSIONLESS));
                 }
-                self.checked(expr, base?.checked_pow(*exponent))
+                self.derived(expr, Shape::Scalar, dimension, |d| d.checked_pow(*exponent))
             }
             ExprKind::Call { function, args } => self.call(expr, function, args),
+            ExprKind::Compare { op, lhs, rhs } => {
+                self.comparison(*op, lhs, rhs);
+                Typing::Bool
+            }
+            ExprKind::Logic { op, lhs, rhs } => {
+                let operation = match op {
+                    LogicOp::And => "&&",
+                    LogicOp::Or => "||",
+                };
+                self.condition(operation, lhs);
+                self.condition(operation, rhs)
+            }
+            ExprKind::Vector(items) => self.vector(expr, items),
+            ExprKind::Index { base, index } => self.index(expr, base, index),
+            ExprKind::If(branches) => {
+                let returns = self.returns.take();
+                let ty = self.conditional(expr, branches);
+                self.returns = returns;
+                ty
+            }
         }
     }
 
-    /// Requires both operands of `operation` to agree and returns their common dimension.
-    pub fn matching(&mut self, operation: &str, lhs: &Expr, rhs: &Expr) -> Option<Dimension> {
-        match (self.infer(lhs), self.infer(rhs)) {
-            (Some(expected), Some(found)) if expected != found => {
-                self.mismatch(operation, expected, found, rhs.span);
+    /// Requires both operands of `operation` to agree and returns their common type.
+    pub fn matching(&mut self, operation: &str, lhs: &Expr, rhs: &Expr) -> Typing {
+        let (expected, found) = (self.infer(lhs), self.infer(rhs));
+        expected.unify(found).unwrap_or_else(|| {
+            self.conflict(operation, expected, found, rhs.span);
+            Typing::Unknown
+        })
+    }
+
+    /// Requires two scalars of the same dimension, or two conditions if `op` tests equality, and returns
+    /// their common type.
+    pub fn comparison(&mut self, op: CmpOp, lhs: &Expr, rhs: &Expr) -> Typing {
+        let ty = self.matching(op.symbol(), lhs, rhs);
+        let equality = matches!(op, CmpOp::Eq | CmpOp::Ne);
+        if !(equality && ty == Typing::Bool) {
+            self.scalar(op.symbol(), ty, lhs.span);
+        }
+        ty
+    }
+
+    /// Requires `expr` to be a condition.
+    pub fn condition(&mut self, operation: &str, expr: &Expr) -> Typing {
+        let found = self.infer(expr);
+        if Typing::Bool.unify(found).is_none() {
+            self.conflict(operation, Typing::Bool, found, expr.span);
+        }
+        Typing::Bool
+    }
+
+    /// The dimension of a scalar, which is itself `None` if any will do. Reports other types.
+    pub fn scalar(&mut self, operation: &str, ty: Typing, span: Span) -> Option<Option<Dimension>> {
+        match ty {
+            Typing::Tensor(Shape::Scalar, dimension) => Some(dimension),
+            Typing::Unknown => None,
+            Typing::Bool | Typing::Tensor(..) => {
+                self.conflict(operation, Typing::scalar(None), ty, span);
                 None
             }
-            (lhs, rhs) => lhs.or(rhs),
         }
     }
 
-    /// Reports a unit mismatch at `span`.
-    pub fn mismatch(&mut self, operation: &str, expected: Dimension, found: Dimension, span: Span) {
-        let error = ArcheError::UnitMismatch {
-            operation: operation.to_owned(),
-            expected,
-            found,
-            distance: expected.l1_distance(found),
-        };
-        self.diagnostics.push(Diagnostic::new(error, span));
+    fn numeric(&mut self, operation: &str, ty: Typing, span: Span) -> Typing {
+        if ty == Typing::Bool {
+            self.conflict(operation, Typing::scalar(None), ty, span);
+            return Typing::Unknown;
+        }
+        ty
     }
 
-    fn symbol(&mut self, name: &str, span: Span) -> Option<Dimension> {
+    fn symbol(&mut self, name: &str, span: Span) -> Typing {
         if let Some(symbol) = self.scope.symbols.get(name) {
-            return symbol.dimension;
+            return Typing::from(symbol.ty);
         }
         if self.report_undeclared {
-            self.unresolved(name, "quantity", span);
+            let error = unresolved(name, "quantity");
+            self.diagnostics.push(Diagnostic::new(error, span));
         }
-        None
+        Typing::Unknown
     }
 
     /// Infers an operand of `*`, `/`, or `^`, where a bare zero is an ordinary dimensionless number:
     /// leaving it unconstrained would hide the mismatch in `0 * a = b`.
-    fn factor(&mut self, expr: &Expr) -> Option<Dimension> {
+    fn factor(&mut self, expr: &Expr) -> Typing {
         let mut inner = expr;
         while let ExprKind::Neg(operand) = &inner.kind {
             inner = operand;
         }
-        match inner.kind {
-            ExprKind::Literal { unit: None, .. } => Some(Dimension::DIMENSIONLESS),
-            _ => self.infer(inner),
-        }
-    }
-
-    fn call(&mut self, expr: &Expr, function: &Ident, args: &[Expr]) -> Option<Dimension> {
-        let Some(builtin) = lookup(&function.name) else {
-            self.unresolved(&function.name, "function", function.span);
-            args.iter().for_each(|arg| {
-                self.infer(arg);
-            });
-            return None;
-        };
-        let [arg] = args else {
-            args.iter().for_each(|arg| {
-                self.infer(arg);
-            });
-            let count = args.len();
-            self.invalid(
-                expr,
-                format!("`{}` takes 1 argument, found {count}", function.name),
-            );
-            return None;
-        };
-        let dimension = self.infer(arg);
-        match builtin {
-            Function::Transcendental(_) => {
-                if let Some(found) = dimension.filter(|d| !d.is_dimensionless()) {
-                    self.mismatch(&function.name, Dimension::DIMENSIONLESS, found, arg.span);
-                }
-                Some(Dimension::DIMENSIONLESS)
+        let ty = self.infer(expr);
+        match (&inner.kind, ty) {
+            (ExprKind::Literal { .. } | ExprKind::Vector(_), Typing::Tensor(shape, None)) => {
+                Typing::Tensor(shape, Some(Dimension::DIMENSIONLESS))
             }
-            Function::Abs => dimension,
-            Function::Sqrt => {
-                let exponents = dimension?.exponents();
-                if exponents.iter().any(|exponent| exponent % 2 != 0) {
-                    let reason = format!("`{}` has no square root dimension", dimension?);
-                    self.invalid(expr, reason);
-                    return None;
-                }
-                Some(Dimension::new(exponents.map(|exponent| exponent / 2)))
-            }
-            Function::Derivative(by) => self.checked(expr, dimension?.checked_div(by)),
+            _ => ty,
         }
     }
 
-    fn checked(&mut self, expr: &Expr, dimension: Option<Dimension>) -> Option<Dimension> {
-        if dimension.is_none() {
-            self.invalid(expr, "dimension exponent overflow".to_owned());
+    fn product(&mut self, expr: &Expr, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Typing {
+        let (left, right) = (self.factor(lhs), self.factor(rhs));
+        let operation = if op == BinaryOp::Mul { "*" } else { "/" };
+        let left = self.numeric(operation, left, lhs.span);
+        let right = self.numeric(operation, right, rhs.span);
+        if op == BinaryOp::Div && self.scalar(operation, right, rhs.span).is_none() {
+            return Typing::Unknown;
         }
-        dimension
+        let (Typing::Tensor(a, left), Typing::Tensor(b, right)) = (left, right) else {
+            return Typing::Unknown;
+        };
+        let Some(shape) = a.product(b) else {
+            let reason = format!("{a} and {b} cannot be multiplied; use `dot` or `cross`");
+            return self.invalid(expr, reason);
+        };
+        let (Some(left), Some(right)) = (left, right) else {
+            return Typing::Tensor(shape, None);
+        };
+        self.derived(expr, shape, Some(left), |left| match op {
+            BinaryOp::Div => left.checked_div(right),
+            _ => left.checked_mul(right),
+        })
     }
 
-    fn invalid(&mut self, expr: &Expr, reason: String) {
+    /// A tensor whose dimension follows from `dimension`; reports `None` from `derive` as an overflow.
+    pub fn derived(
+        &mut self,
+        expr: &Expr,
+        shape: Shape,
+        dimension: Option<Dimension>,
+        derive: impl FnOnce(Dimension) -> Option<Dimension>,
+    ) -> Typing {
+        let Some(dimension) = dimension else {
+            return Typing::Tensor(shape, None);
+        };
+        match derive(dimension) {
+            Some(derived) => Typing::Tensor(shape, Some(derived)),
+            None => self.invalid(expr, "dimension exponent overflow".to_owned()),
+        }
+    }
+
+    /// Reports that `found` occurs at `span` instead of `expected`.
+    pub fn conflict(&mut self, operation: &str, expected: Typing, found: Typing, span: Span) {
+        let error = expected.conflict(operation, found);
+        self.diagnostics.push(Diagnostic::new(error, span));
+    }
+
+    pub fn invalid(&mut self, expr: &Expr, reason: String) -> Typing {
         let error = ArcheError::InvalidExpression {
-            expression: expr.span.slice(self.source).to_owned(),
+            expression: expr.span.slice(self.context.source).to_owned(),
             reason,
         };
         self.diagnostics.push(Diagnostic::new(error, expr.span));
-    }
-
-    fn unresolved(&mut self, name: &str, expected: &str, span: Span) {
-        let error = ArcheError::UnresolvedName {
-            name: name.to_owned(),
-            expected: expected.to_owned(),
-        };
-        self.diagnostics.push(Diagnostic::new(error, span));
+        Typing::Unknown
     }
 }

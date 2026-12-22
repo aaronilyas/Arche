@@ -6,11 +6,14 @@ use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unr
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{check_diagram, ConservationObligation};
 use crate::error::ArcheError;
+use crate::eval::Halt;
+use crate::geometry::Geometry;
 use crate::infer::Inference;
 use crate::lowering::{obligation, system_equations};
 use crate::params::bind_params;
 use crate::regime::{OracleObligation, SystemEquations, Verdict};
 use crate::scope::{collect_symbols, Scope};
+use crate::signature::{check_functions, function_name, resolve_functions, Context};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -30,7 +33,7 @@ pub struct CheckOutcome {
     pub system_equations: Vec<SystemEquations>,
 }
 
-/// Checks `program`, which must have been parsed from `source`.
+/// Checks `program`, which must have been parsed from `source`. Imports are up to `resolver`.
 pub fn check(source: &str, program: &Program) -> CheckOutcome {
     let mut outcome = CheckOutcome::default();
     let diagnostics = &mut outcome.diagnostics;
@@ -40,14 +43,22 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
     report_duplicates("system", names(system_name), diagnostics);
     report_duplicates("diagram", names(diagram_name), diagnostics);
 
+    report_duplicates("function", names(function_name), diagnostics);
+
+    let functions = resolve_functions(source, program, diagnostics);
+    let context = Context {
+        source,
+        functions: &functions,
+    };
+    check_functions(context, program, diagnostics);
     let traits = resolve_traits(source, program, diagnostics);
-    let fields = resolve_fields(source, program, &traits, diagnostics);
+    let fields = resolve_fields(context, program, &traits, diagnostics);
     let mut diagrams = BTreeSet::new();
     for item in &program.items {
         match item {
             Item::System(system) => {
                 let field = fields.get(system.field.name.as_str());
-                check_system(source, system, field, &mut outcome);
+                check_system(context, system, field, &mut outcome);
             }
             Item::Diagram(diagram) => {
                 let balances = check_diagram(source, diagram, &traits, &mut outcome.diagnostics);
@@ -56,7 +67,7 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
                     outcome.conservation.extend(balances);
                 }
             }
-            Item::Trait(_) | Item::Field(_) => {}
+            Item::Import(_) | Item::Function(_) | Item::Trait(_) | Item::Field(_) => {}
         }
     }
 
@@ -76,39 +87,45 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
 }
 
 fn check_system(
-    source: &str,
+    context: Context,
     system: &SystemDecl,
     field: Option<&Field>,
     outcome: &mut CheckOutcome,
 ) {
     let diagnostics = &mut outcome.diagnostics;
+    let errors_before = diagnostics.len();
     if field.is_none() {
         let error = unresolved(&system.field.name, "field");
         diagnostics.push(Diagnostic::new(error, system.field.span));
     }
     // An unknown field leaves the default, incomplete scope.
     let mut scope = field.map(|f| f.scope.clone()).unwrap_or_default();
-    bind_params(source, &system.params, &mut scope, diagnostics);
+    bind_params(context, &system.params, &mut scope, diagnostics);
 
     for equation in &system.equations {
-        Inference {
-            source,
-            scope: &scope,
-            report_undeclared: scope.complete,
-            diagnostics,
-        }
-        .matching("=", &equation.lhs, &equation.rhs);
+        let (lhs, rhs) = (&equation.lhs, &equation.rhs);
+        let geometry = Geometry::of_exprs(&[lhs, rhs], None, &scope, context.functions);
+        Inference::new(context, &scope, geometry, diagnostics).matching("=", lhs, rhs);
     }
     if let Some(field) = field {
-        // Only units that inference has reported already fail to lower.
-        let lowered = system_equations(source, system, &field.envelope, &scope).ok();
-        check_regimes(source, system, field, &scope, lowered.as_ref(), outcome);
+        let lowered = match system_equations(context, system, &field.envelope, &scope) {
+            Ok(lowered) => Some(lowered),
+            Err(Halt::Invalid(errors)) => {
+                // What is ill-typed cannot be lowered either, but the reason has been reported.
+                if diagnostics.len() == errors_before && field.regime_errors.is_empty() {
+                    diagnostics.extend(errors);
+                }
+                None
+            }
+            Err(Halt::Blocked | Halt::Irreducible) => None,
+        };
+        check_regimes(context, system, field, &scope, lowered.as_ref(), outcome);
         outcome.system_equations.extend(lowered);
     }
 }
 
 fn check_regimes(
-    source: &str,
+    context: Context,
     system: &SystemDecl,
     field: &Field,
     scope: &Scope,
@@ -117,7 +134,7 @@ fn check_regimes(
 ) {
     let diagnostics = &mut outcome.diagnostics;
     let mut reported = BTreeSet::new();
-    for (index, (constraint, verdict)) in field.envelope.evaluate(source, scope).enumerate() {
+    for (index, (constraint, verdict)) in field.envelope.evaluate(context, scope).enumerate() {
         let mut symbols = Vec::new();
         collect_symbols(&constraint.lhs, &mut symbols);
         collect_symbols(&constraint.rhs, &mut symbols);
@@ -145,7 +162,7 @@ fn check_regimes(
                 rhs_si,
                 margin,
             } => {
-                let text = constraint.span.slice(source).to_owned();
+                let text = constraint.span.slice(context.source).to_owned();
                 let error = match constraint.kind {
                     ConstraintKind::Regime => ArcheError::RegimeViolated {
                         regime: text,

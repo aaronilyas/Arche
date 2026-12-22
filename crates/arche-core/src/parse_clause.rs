@@ -67,25 +67,25 @@ impl Parser<'_> {
     pub fn quantity(&mut self) -> Parsed<QuantityDecl> {
         let name = self.ident("a quantity name")?;
         self.expect(TokenKind::Colon, "`:` and a unit after quantity name")?;
-        let unit = self.unit()?;
-        let span = name.span.to(unit.span);
+        let ty = self.type_expr()?;
+        let span = name.span.to(ty.span);
         if self.at(TokenKind::Assign) {
             let message =
                 "a quantity declares only a unit; give values in the `params:` of a system";
             return self.fail(message, self.peek().span);
         }
         self.end_clause(Body::Quantities, "`;` after quantity")?;
-        Ok(QuantityDecl { name, unit, span })
+        Ok(QuantityDecl { name, ty, span })
     }
 
     pub fn equation(&mut self) -> Parsed<Equation> {
-        let lhs = self.expression()?;
+        let lhs = self.arithmetic()?;
         if self.at(TokenKind::EqEq) {
             let message = "expected `=`, found `==`; equations use a single `=`";
             return self.fail(message, self.peek().span);
         }
         self.expect(TokenKind::Assign, "`=` in equation")?;
-        let rhs = self.expression()?;
+        let rhs = self.arithmetic()?;
         self.end_clause(Body::System, "`;` after equation")?;
         let span = lhs.span.to(rhs.span);
         Ok(Equation { lhs, rhs, span })
@@ -123,21 +123,21 @@ impl Parser<'_> {
 
     fn param(&mut self) -> Parsed<Param> {
         let name = self.ident("a parameter name")?;
-        let unit = match self.eat(TokenKind::Colon) {
-            true => Some(self.unit()?),
+        let ty = match self.eat(TokenKind::Colon) {
+            true => Some(self.type_expr()?),
             false => None,
         };
         let value = match self.eat(TokenKind::Assign) {
             true => Some(self.expression()?),
             false => None,
         };
-        if unit.is_none() && value.is_none() {
+        if ty.is_none() && value.is_none() {
             return self.unexpected("`: unit` or `= value` after parameter name");
         }
         Ok(Param {
             span: self.span_from(name.span),
             name,
-            unit,
+            ty,
             value,
         })
     }

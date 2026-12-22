@@ -1,4 +1,4 @@
-// Capabilities shared by all domains. Combine with other files by `arche.load`.
+// Capabilities shared by all domains. Use them with `import core::traits;`.
 
 // Something is neither created nor destroyed. In diagrams, a node with this trait claims that its
 // ports of each dimension declared here balance.

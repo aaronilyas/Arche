@@ -1,19 +1,23 @@
 //! Binding of a system's parameters, in order, into the scope of its field.
-//! Inputs: `&str` source, `&[Param]`, `&mut Scope` of the field; outputs: the extended `Scope` and pushed `Diagnostic`s.
+//! Inputs: `Context`, `&[Param]`, `&mut Scope` of the field; outputs: the extended `Scope` and pushed `Diagnostic`s.
 
 use crate::ast::{Expr, Param};
-use crate::declarations::{redeclaration, report_duplicates, unit_dimension};
+use crate::declarations::{redeclaration, report_duplicates};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::eval::{Evaluation, Halt};
+use crate::geometry::Geometry;
 use crate::infer::Inference;
-use crate::scope::{collect_symbols, Binding, Scope, Symbol};
-use crate::units::Dimension;
+use crate::scope::{collect_symbols, Binding, Scope};
+use crate::signature::Context;
+use crate::span::Span;
+use crate::symbolic::Reducer;
+use crate::types::{Typing, ValueType};
 use std::collections::BTreeMap;
 
 /// Checks and evaluates `params` in order; each may refer to field quantities and earlier parameters.
 pub fn bind_params(
-    source: &str,
+    context: Context,
     params: &[Param],
     scope: &mut Scope,
     diagnostics: &mut Vec<Diagnostic>,
@@ -29,78 +33,92 @@ pub fn bind_params(
 
     for (index, param) in params.iter().enumerate() {
         let name = param.name.name.as_str();
-        let symbol = check_param(source, param, scope, &pending, diagnostics);
+        let checked = check_param(context, param, scope, &pending, diagnostics);
         if first.get(name) == Some(&index) {
             pending.remove(name);
-            scope.symbols.insert(name.to_owned(), symbol);
+            scope.declare(name, checked.ty, &checked.bindings, checked.span);
         }
     }
 }
 
+/// What becomes of a parameter in the scope.
+struct Checked {
+    ty: Option<ValueType>,
+    /// One per component.
+    bindings: Vec<Binding>,
+    span: Span,
+}
+
 fn check_param(
-    source: &str,
+    context: Context,
     param: &Param,
     scope: &Scope,
     pending: &BTreeMap<&str, usize>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Symbol {
+) -> Checked {
     let errors_before = diagnostics.len();
     let field_symbol = scope.symbols.get(&param.name.name);
-    let unit = param.unit.as_ref();
-    let own = unit.and_then(|unit| unit_dimension(source, unit, diagnostics));
-    if let (Some(symbol), Some(found), Some(unit)) = (field_symbol, own, unit) {
-        if let Some(expected) = symbol.dimension.filter(|expected| *expected != found) {
+    let field_type = field_symbol.and_then(|symbol| symbol.ty);
+    let annotation = param.ty.as_ref();
+    let own = annotation.and_then(|ty| ValueType::resolve(context.source, ty, diagnostics));
+    if let (Some(symbol), Some(found), Some(annotation)) = (field_symbol, own, annotation) {
+        if let Some(expected) = symbol.ty.filter(|expected| *expected != found) {
             let error = redeclaration(&param.name.name, expected, found);
-            diagnostics.push(Diagnostic::new(error, unit.span).with_related(symbol.span));
+            diagnostics.push(Diagnostic::new(error, annotation.span).with_related(symbol.span));
         }
     }
 
-    let declared = own.or(field_symbol.and_then(|symbol| symbol.dimension));
+    let declared = own.or(field_type);
+    let geometry = |value| Geometry::of_exprs(&[value], declared, scope, context.functions);
     let inferred = param.value.as_ref().and_then(|value| {
         report_forward_references(value, scope, pending, diagnostics);
-        let mut inference = Inference {
-            source,
-            scope,
-            report_undeclared: scope.complete,
-            diagnostics,
-        };
+        let mut inference = Inference::new(context, scope, geometry(value), diagnostics);
         let inferred = inference.infer(value);
-        if let (Some(expected), Some(found)) = (declared, inferred) {
-            if expected != found {
-                inference.mismatch("=", expected, found, value.span);
-            }
+        let expected = Typing::from(declared);
+        if expected.unify(inferred).is_none() {
+            inference.conflict("=", expected, inferred, value.span);
         }
-        inferred
+        // A bare zero for a parameter without any declared dimension is a plain number.
+        inferred.settled()
     });
 
-    let mut evaluation = Evaluation {
-        source,
-        scope,
-        unknowns: Vec::new(),
+    let bindings = match &param.value {
+        _ if diagnostics.len() > errors_before => vec![Binding::Failed],
+        None => vec![Binding::Symbolic],
+        Some(value) => bind(context, value, geometry(value), scope).unwrap_or_else(|errors| {
+            diagnostics.extend(errors);
+            vec![Binding::Failed]
+        }),
     };
-    let binding = match &param.value {
-        _ if diagnostics.len() > errors_before => Binding::Failed,
-        None => Binding::Symbolic,
-        Some(value) => match evaluation.eval(value) {
-            Ok(Some(number)) => Binding::Known(number.value),
-            Ok(None) => Binding::Symbolic,
-            Err(Halt::Blocked) => Binding::Failed,
-            Err(Halt::Invalid(errors)) => {
-                diagnostics.extend(errors);
-                Binding::Failed
-            }
-        },
-    };
-    // A bare zero for a parameter without any declared dimension is a plain number.
-    let number = matches!(binding, Binding::Known(_)).then_some(Dimension::DIMENSIONLESS);
-    Symbol {
-        dimension: field_symbol
-            .and_then(|symbol| symbol.dimension)
-            .or(own)
-            .or(inferred)
-            .or(number),
-        binding,
+    Checked {
+        ty: field_type.or(own).or(inferred),
+        bindings,
         span: field_symbol.map_or(param.name.span, |symbol| symbol.span),
+    }
+}
+
+/// Evaluates every component of `value`, or returns the reasons why it has no value.
+fn bind(
+    context: Context,
+    value: &Expr,
+    geometry: Geometry,
+    scope: &Scope,
+) -> Result<Vec<Binding>, Vec<Diagnostic>> {
+    let evaluate = |component: &Expr| {
+        let mut evaluation = Evaluation {
+            source: context.source,
+            scope,
+            unknowns: Vec::new(),
+        };
+        let number = evaluation.eval(component)?;
+        Ok(number.map_or(Binding::Symbolic, |number| Binding::Known(number.value)))
+    };
+    let components = Reducer::new(context, scope).reduce(value, geometry);
+    let bindings = components.and_then(|components| components.iter().map(evaluate).collect());
+    match bindings {
+        Ok(bindings) => Ok(bindings),
+        Err(Halt::Invalid(errors)) => Err(errors),
+        Err(Halt::Blocked | Halt::Irreducible) => Ok(vec![Binding::Failed]),
     }
 }
 

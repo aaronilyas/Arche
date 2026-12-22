@@ -26,9 +26,12 @@ pub enum Halt {
     Blocked,
     /// It has no finite value; the diagnostics point at the offending subexpression.
     Invalid(Vec<Diagnostic>),
+    /// It cannot be reduced to scalar arithmetic on known quantities; never the result of `Evaluation`.
+    Irreducible,
 }
 
-/// Evaluation context. Expressions are expected to have passed dimension inference.
+/// Evaluation context. Expressions are expected to have passed type inference and to be reduced to scalar
+/// arithmetic by `symbolic::Reducer`.
 pub struct Evaluation<'a> {
     pub source: &'a str,
     pub scope: &'a Scope,
@@ -37,7 +40,7 @@ pub struct Evaluation<'a> {
 }
 
 impl Number {
-    fn new(value: f64) -> Self {
+    pub fn new(value: f64) -> Self {
         Self {
             value,
             magnitude: value.abs(),
@@ -107,6 +110,7 @@ impl Evaluation<'_> {
                 self.product(expr, power, zero).map(Some)
             }
             ExprKind::Call { function, args } => self.call(expr, function, args),
+            _ => Err(self.invalid(expr, "not reduced to scalar arithmetic")),
         }
     }
 
@@ -147,7 +151,7 @@ impl Evaluation<'_> {
         };
         let known_before = self.unknowns.len();
         let arg = self.eval(arg)?;
-        if matches!(builtin, Function::Derivative(_)) {
+        if matches!(builtin, Function::Derivative(..)) {
             // With every argument bound, the derivative itself is what blocks evaluation.
             if arg.is_some() && self.unknowns.len() == known_before {
                 self.unknown(expr.span.slice(self.source));
@@ -164,7 +168,9 @@ impl Evaluation<'_> {
             },
             Function::Sqrt => Number::new(arg.value.sqrt()),
             Function::Transcendental(function) => Number::new(function(arg.value)),
-            Function::Derivative(_) => return Ok(None),
+            Function::Derivative(..) | Function::Dot | Function::Cross | Function::Norm => {
+                return Err(self.invalid(expr, "not reduced to scalar arithmetic"));
+            }
         };
         self.finite(expr, result).map(Some)
     }

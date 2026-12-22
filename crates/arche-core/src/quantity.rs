@@ -2,8 +2,10 @@
 //! Inputs: `&str` symbols, `&str` source, `&UnitExpr`; outputs: `Option<Quantity>`, `Result<Quantity, Vec<Diagnostic>>`.
 
 use crate::ast::UnitExpr;
+use crate::cursor::{Parsed, Parser};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
+use crate::lexer::TokenKind;
 use crate::units::Dimension;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -138,6 +140,19 @@ pub fn resolve_unit(source: &str, unit: &UnitExpr) -> Result<Quantity, Vec<Diagn
         };
         vec![Diagnostic::new(error, unit.span)]
     })
+}
+
+/// Resolves a unit given on its own, such as `m^2/s`, to its SI scale and dimension.
+pub fn parse_unit(text: &str) -> Result<Quantity, Vec<Diagnostic>> {
+    let mut parser = Parser::new(text, 0);
+    let unit = parser.unit();
+    if unit.is_ok() && !parser.at(TokenKind::Eof) {
+        let _: Parsed<()> = parser.unexpected("the end of the unit");
+    }
+    match unit {
+        Ok(unit) if parser.diagnostics.is_empty() => resolve_unit(text, &unit),
+        _ => Err(parser.diagnostics),
+    }
 }
 
 impl fmt::Display for Quantity {

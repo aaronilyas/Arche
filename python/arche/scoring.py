@@ -63,6 +63,12 @@ _CATEGORY_BY_CODE_OR_KIND: dict[str, str] = {
     "DiagramPortDangling": "diagram",
     "E0011": "idealization",
     "IdealizationViolated": "idealization",
+    "E0012": "units",
+    "ImportFailed": "units",
+    "E0013": "units",
+    "TypeMismatch": "units",
+    "E0014": "units",
+    "RuntimeFailed": "units",
 }
 
 

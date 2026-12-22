@@ -18,3 +18,5 @@ manifest-path = "crates/arche-py/Cargo.toml"
 python-source = "python"
 module-name = "arche._native"
 features = ["pyo3/extension-module"]
+# Installed next to the package, where `arche.library` looks for it.
+include = [{ path = "stdlib/**/*.arc", format = ["wheel", "sdist"] }]

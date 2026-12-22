@@ -1,6 +1,9 @@
 //! Flat, enum-driven syntax tree for `.arc` source; every node carries its `Span`.
 //! Inputs: constructed by `parser::parse`; outputs: `Program` and its serializable node types.
 
+pub use crate::ast_lang::{
+    Block, Branches, FnDecl, FnParam, ImportDecl, Stmt, StmtKind, TypeExpr, TypeKind,
+};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +15,8 @@ pub struct Program {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Item {
+    Import(ImportDecl),
+    Function(FnDecl),
     Trait(TraitDecl),
     Field(FieldDecl),
     System(SystemDecl),
@@ -106,19 +111,19 @@ pub struct PortRef {
     pub span: Span,
 }
 
-/// `name: unit` — declares a quantity's dimension without a value.
+/// `name: type` — declares a quantity's dimension and shape without a value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QuantityDecl {
     pub name: Ident,
-    pub unit: UnitExpr,
+    pub ty: TypeExpr,
     pub span: Span,
 }
 
-/// `name = value`, `name: unit`, or `name: unit = value`; at least one of `unit`/`value` is `Some`.
+/// `name = value`, `name: type`, or `name: type = value`; at least one of `ty`/`value` is `Some`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Param {
     pub name: Ident,
-    pub unit: Option<UnitExpr>,
+    pub ty: Option<TypeExpr>,
     /// `None` marks the parameter as symbolic.
     pub value: Option<Expr>,
     pub span: Span,
@@ -140,7 +145,8 @@ pub enum ConstraintKind {
     Assumption,
 }
 
-/// A single comparison; `span` covers exactly `lhs op rhs`.
+/// A single comparison; `span` covers exactly `lhs op rhs`. A condition that is no comparison, such as
+/// `f(x)` or `a || b`, is the constraint `condition == true`, whose sides both have the condition's span.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Constraint {
     pub lhs: Expr,
@@ -159,6 +165,20 @@ pub enum CmpOp {
     Ge,
     Eq,
     Ne,
+}
+
+impl CmpOp {
+    /// The operator as written.
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+            Self::Eq => "==",
+            Self::Ne => "!=",
+        }
+    }
 }
 
 /// A product of unit powers: `m^2/s` is `[(m, 2), (s, -1)]`; empty means dimensionless (`1`).
@@ -202,6 +222,35 @@ pub enum ExprKind {
         function: Ident,
         args: Vec<Expr>,
     },
+    /// `true` or `false`
+    Bool(bool),
+    Not(Box<Expr>),
+    /// `lhs op rhs` as a condition; `a < b < c` is `a < b && b < c`.
+    Compare {
+        op: CmpOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Logic {
+        op: LogicOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// `[a, b, c]`; a vector of vectors is a matrix, given by its rows.
+    Vector(Vec<Expr>),
+    /// `base[index]`; `v.x` is `v[0]`. Indexing a matrix gives a row.
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// `if condition { ... } else { ... }` with a value.
+    If(Box<Branches>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogicOp {
+    And,
+    Or,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

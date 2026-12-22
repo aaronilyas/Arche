@@ -1,13 +1,17 @@
-//! End-to-end static verification of `.arc` source: parse, then check.
-//! Input: `&str` source; output: `VerificationReport` (`Status`, `Vec<Diagnostic>`, `ErrorMetrics`, `Vec<OracleObligation>`, `Vec<ConservationObligation>`).
+//! End-to-end static verification of `.arc` source: parse, resolve imports, then check.
+//! Inputs: `&str` source or `&Path`, `&[PathBuf]` search roots; output: `VerificationReport` (`Status`, `Vec<Diagnostic>`, `ErrorMetrics`, `Vec<OracleObligation>`, `Vec<ConservationObligation>`).
 
 use crate::checker::{check, CheckOutcome};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::ConservationObligation;
+use crate::error::ArcheError;
 use crate::metrics::ErrorMetrics;
-use crate::parser::{parse, ParseOutcome};
 use crate::regime::{OracleObligation, SystemEquations};
+use crate::resolver::{resolve, Resolved};
+use crate::span::{Position, Span};
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 /// The overall verdict on a source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,7 +25,8 @@ pub enum Status {
     Rejected,
 }
 
-/// The result of verifying a source file.
+/// The result of verifying a source file and the modules it imports. All spans are in the main file: whatever
+/// comes from a module is located at the `import` that led to it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VerificationReport {
     pub status: Status,
@@ -38,20 +43,68 @@ pub struct VerificationReport {
     pub system_equations: Vec<SystemEquations>,
 }
 
-/// Parses and statically checks `source`.
+/// Parses and statically checks self-contained `source`; an `import` is an error.
 pub fn verify_source(source: &str) -> VerificationReport {
-    let ParseOutcome {
-        program,
-        diagnostics,
-    } = parse(source);
-    let outcome = if diagnostics.is_empty() {
-        check(source, &program)
+    verify_source_with_paths(source, &[])
+}
+
+/// Parses and statically checks `source` and the modules it imports, looked up in `search_paths` in order.
+pub fn verify_source_with_paths(source: &str, search_paths: &[PathBuf]) -> VerificationReport {
+    report(&resolve(source, None, search_paths))
+}
+
+/// Like `verify_source_with_paths` for the file at `path`; a file that cannot be read is an error in the report.
+pub fn verify_file(path: &Path, search_paths: &[PathBuf]) -> VerificationReport {
+    match fs::read_to_string(path) {
+        Ok(source) => report(&resolve(&source, Some(path), search_paths)),
+        Err(error) => {
+            let error = ArcheError::ImportFailed {
+                module: path.display().to_string(),
+                reason: format!("cannot read the file: {error}"),
+            };
+            let start = Position::START;
+            let diagnostic = Diagnostic::new(error, Span { start, end: start });
+            assemble(CheckOutcome {
+                diagnostics: vec![diagnostic],
+                ..CheckOutcome::default()
+            })
+        }
+    }
+}
+
+/// Checks a resolved program, unless it has syntax or import errors.
+fn report(resolved: &Resolved) -> VerificationReport {
+    let mut outcome = if resolved.diagnostics.is_empty() {
+        check(&resolved.source, &resolved.program)
     } else {
         CheckOutcome {
-            diagnostics,
+            diagnostics: resolved.diagnostics.clone(),
             ..CheckOutcome::default()
         }
     };
+    let map = &resolved.map;
+    let diagnostics = outcome.diagnostics.into_iter();
+    outcome.diagnostics = diagnostics.map(|d| map.relocate(d)).collect();
+    let position = |d: &Diagnostic| (d.span.start.offset, d.span.end.offset);
+    outcome.diagnostics.sort_by_key(position);
+    for obligation in &mut outcome.obligations {
+        obligation.span = map.in_main(obligation.span);
+        obligation.regime_span = map.in_main(obligation.regime_span);
+    }
+    for balance in &mut outcome.conservation {
+        balance.span = map.in_main(balance.span);
+    }
+    for system in &mut outcome.system_equations {
+        system.span = map.in_main(system.span);
+        let constraints = system.constraints.iter_mut().map(|c| &mut c.span);
+        for span in system.equation_spans.iter_mut().chain(constraints) {
+            *span = map.in_main(*span);
+        }
+    }
+    assemble(outcome)
+}
+
+fn assemble(outcome: CheckOutcome) -> VerificationReport {
     let status = if !outcome.diagnostics.is_empty() {
         Status::Rejected
     } else if !(outcome.obligations.is_empty() && outcome.conservation.is_empty()) {

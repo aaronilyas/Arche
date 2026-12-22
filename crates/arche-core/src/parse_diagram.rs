@@ -10,11 +10,6 @@ use crate::parse_clause::Body;
 const AFTER_PORT: &str = "`*`, `/`, `,` or `)` after port type";
 
 impl Parser<'_> {
-    /// Whether the current token is the contextual keyword `word`.
-    pub fn at_word(&self, word: &str) -> bool {
-        self.at(TokenKind::Ident) && self.text(self.peek()) == word
-    }
-
     /// Whether a clause evidently starts here: `node name` or `wire name`.
     ///
     /// Neither word is reserved, so `node.x`, `in node: V` and, within a line, `in node x` do not count.

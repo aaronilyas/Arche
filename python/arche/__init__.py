@@ -1,9 +1,9 @@
-"""Public Python API of Arche: verification, certification, RL environments, simulation, and error-gated training.
-Inputs: `.arc` sources, paths, scenarios, states; outputs: reports, `Certification`, `ErrorSignal`, `StepResult`, `UpdateRecord`."""
+"""Public Python API of Arche: verification, execution, certification, RL environments, simulation, and error-gated training.
+Inputs: `.arc` sources, paths, scenarios, states; outputs: reports, run outcomes, `Certification`, `ErrorSignal`, `StepResult`, `UpdateRecord`."""
 
 from typing import TYPE_CHECKING, Any
 
-from arche._native import verify, verify_batch, version
+from arche._native import run, verify, verify_batch, version
 from arche.certification import Certification, certify, certify_batch
 from arche.env import (
     CodeObservation,
@@ -60,6 +60,7 @@ __all__ = [
     "compile_system",
     "load",
     "project_spans_to_tokens",
+    "run",
     "score_verification",
     "verify",
     "verify_batch",

@@ -1,14 +1,19 @@
 //! Validity envelopes: a field's regime constraints, judged against a scope of parameter bindings.
-//! Inputs: `&ValidityEnvelope`, `&Scope`, `&str` source; outputs: `Verdict` per `Constraint`, `OracleObligation`, `SystemEquations`.
+//! Inputs: `&ValidityEnvelope`, `&Scope`, `Context`; outputs: `Verdict` per `Constraint`, `OracleObligation`, `SystemEquations`.
 
-use crate::ast::{CmpOp, Constraint, ConstraintKind};
+use crate::ast::{CmpOp, Constraint, ConstraintKind, ExprKind};
 use crate::diagnostic::Diagnostic;
 use crate::eval::{Evaluation, Halt, Number};
+use crate::geometry::Geometry;
 use crate::infer::Inference;
+use crate::lowering::reduce_constraint;
 use crate::quantity::Quantity;
 use crate::relation::Relation;
 use crate::scope::Scope;
+use crate::signature::Context;
 use crate::span::Span;
+use crate::symbolic::Reducer;
+use crate::types::Typing;
 use crate::units::Dimension;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -55,6 +60,7 @@ pub struct OracleObligation {
     /// The system's parameters with statically known values.
     pub bindings: BTreeMap<String, Quantity>,
     /// Definitions of the system's symbolic parameters (`L = 2 * R`), then its equations, as source text.
+    /// One about vectors is repeated for every component, which is given in a comment.
     pub equations: Vec<String>,
     /// `regime` in machine form.
     pub goal: Relation,
@@ -79,6 +85,7 @@ pub struct SystemConstraint {
 }
 
 /// `name = value` for a parameter whose value mentions other quantities, so that it follows their changes.
+/// Conditions and loop bounds in functions it calls are the exception: they keep their static values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParamDefinition {
     pub name: String,
@@ -87,14 +94,16 @@ pub struct ParamDefinition {
     pub relation: Relation,
 }
 
-/// Everything known about one system in machine form, for consistency verification and simulation.
+/// Everything known about one system in machine form, for consistency verification and simulation. Vectors and
+/// matrices are given by component (`v.x`, `m[0][1]`), and a `bool` as 0 or 1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemEquations {
     pub system: String,
     pub field: String,
     /// The system's parameters with statically known SI values.
     pub bindings: BTreeMap<String, Quantity>,
-    /// Declared quantities without a statically known value; the dimension is `None` if undetermined.
+    /// Declared quantities without a statically known value, and expressions beyond scalar arithmetic that
+    /// are treated as such, e.g. `f(x)` or `grad(c).x`; the dimension is `None` if undetermined.
     #[serde(default)]
     pub symbolic: BTreeMap<String, Option<Dimension>>,
     /// Definitions of symbolic parameters (`L = 2 * R`), then the system's `eq:` statements, as source text.
@@ -117,24 +126,24 @@ impl ValidityEnvelope {
     /// Judges every constraint, in order. Undeclared quantities are unconstrained and unknown.
     pub fn evaluate<'a>(
         &'a self,
-        source: &'a str,
+        context: Context<'a>,
         scope: &'a Scope,
     ) -> impl Iterator<Item = (&'a Constraint, Verdict)> {
-        let judge = move |constraint| (constraint, evaluate_constraint(source, scope, constraint));
+        let judge = move |constraint| (constraint, evaluate_constraint(context, scope, constraint));
         self.constraints.iter().map(judge)
     }
 }
 
-fn evaluate_constraint(source: &str, scope: &Scope, constraint: &Constraint) -> Verdict {
+fn evaluate_constraint(context: Context, scope: &Scope, constraint: &Constraint) -> Verdict {
     let Constraint { lhs, op, rhs, .. } = constraint;
+    let source = context.source;
     let mut diagnostics = Vec::new();
-    let dimension = Inference {
-        source,
-        scope,
+    let geometry = Geometry::of_exprs(&[lhs, rhs], None, scope, context.functions);
+    let ty = Inference {
         report_undeclared: false,
-        diagnostics: &mut diagnostics,
+        ..Inference::new(context, scope, geometry, &mut diagnostics)
     }
-    .matching(symbol(*op), lhs, rhs);
+    .comparison(*op, lhs, rhs);
     if !diagnostics.is_empty() {
         return Verdict::IllFormed(diagnostics);
     }
@@ -144,9 +153,9 @@ fn evaluate_constraint(source: &str, scope: &Scope, constraint: &Constraint) -> 
         scope,
         unknowns: Vec::new(),
     };
-    let sides = evaluation
-        .eval(lhs)
-        .and_then(|left| Ok((left, evaluation.eval(rhs)?)));
+    let mut reducer = Reducer::new(context, scope);
+    let reduced = reduce_constraint(&mut reducer, constraint);
+    let sides = reduced.and_then(|(lhs, rhs)| Ok((evaluation.eval(&lhs)?, evaluation.eval(&rhs)?)));
     let (left, right) = match sides {
         Ok((Some(left), Some(right))) => (left, right),
         Ok(_) => {
@@ -154,7 +163,7 @@ fn evaluate_constraint(source: &str, scope: &Scope, constraint: &Constraint) -> 
                 unknowns: evaluation.unknowns,
             }
         }
-        Err(Halt::Blocked) => return Verdict::Blocked,
+        Err(Halt::Blocked | Halt::Irreducible) => return Verdict::Blocked,
         Err(Halt::Invalid(diagnostics)) => return Verdict::Undefined(diagnostics),
     };
     if holds(*op, left, right) {
@@ -162,7 +171,10 @@ fn evaluate_constraint(source: &str, scope: &Scope, constraint: &Constraint) -> 
     }
     let quantity = |number: Number| Quantity {
         value: number.value,
-        dimension: dimension.unwrap_or_default(),
+        dimension: match ty {
+            Typing::Tensor(_, dimension) => dimension.unwrap_or_default(),
+            Typing::Unknown | Typing::Bool => Dimension::DIMENSIONLESS,
+        },
     };
     let approx_equal = left.approx_eq(right);
     let equal = if approx_equal {
@@ -173,15 +185,21 @@ fn evaluate_constraint(source: &str, scope: &Scope, constraint: &Constraint) -> 
     let lhs_si = left.value;
     let rhs_si = right.value;
     let margin = violation_margin(lhs_si, rhs_si, approx_equal);
-    Verdict::Violated {
-        reason: format!(
-            "in SI units, `{}` is {} and `{}` is {}{equal}, so `{}` does not hold",
-            lhs.span.slice(source),
+    let text = lhs.span.slice(source);
+    // A condition that is no comparison is compared to `true`.
+    let reason = if matches!(rhs.kind, ExprKind::Bool(_)) && rhs.span == lhs.span {
+        format!("`{text}` is false")
+    } else {
+        format!(
+            "in SI units, `{text}` is {} and `{}` is {}{equal}, so `{}` does not hold",
             quantity(left),
             rhs.span.slice(source),
             quantity(right),
-            symbol(*op),
-        ),
+            op.symbol(),
+        )
+    };
+    Verdict::Violated {
+        reason,
         lhs_si,
         rhs_si,
         margin,
@@ -204,7 +222,7 @@ pub fn violation_margin(lhs_si: f64, rhs_si: f64, approx_equal: bool) -> f64 {
 }
 
 /// Compares two numbers, treating those within tolerance as equal: strict comparisons fail at a boundary.
-fn holds(op: CmpOp, lhs: Number, rhs: Number) -> bool {
+pub fn holds(op: CmpOp, lhs: Number, rhs: Number) -> bool {
     let equal = lhs.approx_eq(rhs);
     match op {
         CmpOp::Lt => !equal && lhs.value < rhs.value,
@@ -213,16 +231,5 @@ fn holds(op: CmpOp, lhs: Number, rhs: Number) -> bool {
         CmpOp::Ge => equal || lhs.value > rhs.value,
         CmpOp::Eq => equal,
         CmpOp::Ne => !equal,
-    }
-}
-
-const fn symbol(op: CmpOp) -> &'static str {
-    match op {
-        CmpOp::Lt => "<",
-        CmpOp::Le => "<=",
-        CmpOp::Gt => ">",
-        CmpOp::Ge => ">=",
-        CmpOp::Eq => "==",
-        CmpOp::Ne => "!=",
     }
 }

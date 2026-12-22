@@ -1,4 +1,5 @@
-// Fickian diffusion of a dilute species. Needs `core/traits.arc`.
+// Fickian diffusion of a dilute species.
+import core::traits;
 
 field FickianDiffusion : HasDiffusion + Conserves + HasFreeEnergy {
     L: m;               // smallest length over which c varies

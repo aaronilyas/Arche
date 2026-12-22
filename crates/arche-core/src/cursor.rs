@@ -28,13 +28,16 @@ pub(crate) struct Parser<'s> {
     depth: usize,
     /// Nodes built so far in the current top-level expression.
     pub nodes: usize,
+    /// How many expressions are being parsed, each inside a block of the previous one.
+    pub expressions: usize,
     pub diagnostics: Vec<Diagnostic>,
     last_error: Option<usize>,
 }
 
 impl<'s> Parser<'s> {
-    pub fn new(source: &'s str) -> Self {
-        let lexed = tokenize(source);
+    /// Parses `source` from byte `base` on.
+    pub fn new(source: &'s str, base: usize) -> Self {
+        let lexed = tokenize(source, base);
         Self {
             source,
             tokens: lexed.tokens,
@@ -42,6 +45,7 @@ impl<'s> Parser<'s> {
             pos: 0,
             depth: 0,
             nodes: 0,
+            expressions: 0,
             diagnostics: lexed.diagnostics,
             last_error: None,
         }
@@ -93,6 +97,18 @@ impl<'s> Parser<'s> {
         let token = self.peek();
         self.pos = (self.pos + 1).min(self.tokens.len());
         token
+    }
+
+    /// Consumes a `>`, taking it off a `>=` as in `v: vec3<m>= x`.
+    pub fn expect_closing_angle(&mut self) -> Parsed<()> {
+        if let Some(token) = self.tokens.get_mut(self.pos) {
+            if token.kind == TokenKind::Ge {
+                token.kind = TokenKind::Assign;
+                token.span.start = token.span.start.advance(">");
+                return Ok(());
+            }
+        }
+        self.expect(TokenKind::Gt, "`>` after the unit").map(|_| ())
     }
 
     pub fn eat(&mut self, kind: TokenKind) -> bool {
@@ -200,13 +216,22 @@ impl<'s> Parser<'s> {
 
     /// Whether an item starts here. `field: V/m` does not count: that is a reserved word misused as a name.
     pub fn at_item_start(&self) -> bool {
-        use TokenKind::{Eof, Ident, LBrace};
-        self.at_item_keyword() && matches!(self.peek_at(1).kind, Ident | LBrace | Eof)
+        use TokenKind::{ColonColon, Eof, Ident, LBrace, LParen, Semi};
+        let (next, third) = (self.peek_at(1).kind, self.peek_at(2).kind);
+        // `import` and `fn` are not reserved.
+        (self.at_item_keyword() && matches!(next, Ident | LBrace | Eof))
+            || (next == Ident && third == LParen && self.at_word("fn"))
+            || (next == Ident && matches!(third, ColonColon | Semi) && self.at_word("import"))
     }
 
     /// Whether the current item cannot continue: `}`, a new item, or end of input.
     pub fn at_body_end(&self) -> bool {
         self.at(TokenKind::RBrace) || self.at(TokenKind::Eof) || self.at_item_start()
+    }
+
+    /// Whether the current token is the contextual keyword `word`.
+    pub fn at_word(&self, word: &str) -> bool {
+        self.at(TokenKind::Ident) && self.text(self.peek()) == word
     }
 
     /// Whether the current token is `name:`, which never occurs inside an expression or unit.

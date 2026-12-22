@@ -31,14 +31,22 @@ pub(crate) enum TokenKind {
     LParen,
     #[token(")")]
     RParen,
+    #[token("[")]
+    LBracket,
+    #[token("]")]
+    RBracket,
     #[token(":")]
     Colon,
+    #[token("::")]
+    ColonColon,
     #[token(";")]
     Semi,
     #[token(",")]
     Comma,
     #[token(".")]
     Dot,
+    #[token("..")]
+    DotDot,
     #[token("->")]
     Arrow,
     #[token("+")]
@@ -67,6 +75,10 @@ pub(crate) enum TokenKind {
     Ge,
     #[token("&&")]
     AndAnd,
+    #[token("||")]
+    OrOr,
+    #[token("!")]
+    Bang,
     /// `# ...` or `/* ... */`: reported once by `tokenize` and dropped, never seen by the parser.
     #[regex(r"#[^\n]*", allow_greedy = true)]
     #[token("/*", block_comment)]
@@ -98,18 +110,22 @@ pub(crate) struct Lexed {
 }
 
 /// Splits `source` into tokens in one linear pass; unrecognised characters become `Unknown` tokens.
-pub(crate) fn tokenize(source: &str) -> Lexed {
+/// Text before byte `base` is skipped; lines and columns are counted from there, but offsets from the start.
+pub(crate) fn tokenize(source: &str, base: usize) -> Lexed {
     let mut tokens = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut position = Position::START;
+    let mut position = Position {
+        offset: base,
+        ..Position::START
+    };
     let mut advance_to = |offset: usize| {
         let text = source.get(position.offset..offset).unwrap_or_default();
         position = position.advance(text);
         position
     };
-    for (result, range) in TokenKind::lexer(source).spanned() {
-        let start = advance_to(range.start);
-        let end = advance_to(range.end);
+    for (result, range) in TokenKind::lexer(source.get(base..).unwrap_or_default()).spanned() {
+        let start = advance_to(base + range.start);
+        let end = advance_to(base + range.end);
         let span = Span { start, end };
         match result.unwrap_or(TokenKind::Unknown) {
             TokenKind::ForeignComment => {
@@ -145,7 +161,8 @@ pub(crate) fn spelling_hint(text: &str) -> Option<&'static str> {
         '≥' => "use `>=`",
         '≠' => "use `!=`",
         '&' | '∧' => "use `&&` to combine conditions",
-        '|' | '∨' => "alternatives are not supported; conditions can only be combined with `&&`",
+        '|' | '∨' => "use `||` for alternatives",
+        '¬' => "use `!` to negate a condition",
         _ => return None,
     })
 }
