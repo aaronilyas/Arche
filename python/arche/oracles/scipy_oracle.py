@@ -170,7 +170,10 @@ def check_numerical_consistency(
     system = str(system_equations.get("system", "<system>"))
     relations = tuple(system_equations.get("relations", ()))
     equations = tuple(system_equations.get("equations", ()))
-    if not relations:
+    # Definitions of symbolic parameters refer only to earlier ones, so on their own they never conflict.
+    symbolic = system_equations.get("symbolic", {})
+    defined = sum(entry["name"] in symbolic for entry in system_equations.get("definitions", ()))
+    if len(relations) <= defined:
         return Certificate(True, 0.0, f"proved: system `{system}` has no equations")
 
     bindings = _extract_bindings(system_equations.get("bindings", {}))

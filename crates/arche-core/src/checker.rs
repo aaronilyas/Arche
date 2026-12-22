@@ -1,16 +1,16 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
 //! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (sorted `Diagnostic`s, `OracleObligation`s, `ConservationObligation`s, `SystemEquations`).
 
-use crate::ast::{CmpOp, Constraint, ConstraintKind, Ident, Item, Program, SystemDecl};
+use crate::ast::{ConstraintKind, Ident, Item, Program, SystemDecl};
 use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unresolved, Field};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{check_diagram, ConservationObligation};
 use crate::error::ArcheError;
 use crate::infer::Inference;
+use crate::lowering::{obligation, system_equations};
 use crate::params::bind_params;
 use crate::regime::{OracleObligation, SystemEquations, Verdict};
-use crate::relation::Relation;
-use crate::scope::{collect_symbols, Binding, Scope};
+use crate::scope::{collect_symbols, Scope};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -25,7 +25,7 @@ pub struct CheckOutcome {
     pub obligations: Vec<OracleObligation>,
     /// Balances claimed by diagram nodes, by diagram, node, and conserved quantity in source order.
     pub conservation: Vec<ConservationObligation>,
-    /// Lowered equations of each system with `eq:` clauses, for numerical/symbolic consistency checking.
+    /// Lowered equations and constraints of each system of a known field, for consistency checking and simulation.
     #[serde(default)]
     pub system_equations: Vec<SystemEquations>,
 }
@@ -100,22 +100,10 @@ fn check_system(
         .matching("=", &equation.lhs, &equation.rhs);
     }
     if let Some(field) = field {
-        check_regimes(source, system, field, &scope, outcome);
-        if !system.equations.is_empty() {
-            if let Ok((equations, relations, equation_spans)) =
-                lower_system_equations(source, system, &scope)
-            {
-                outcome.system_equations.push(SystemEquations {
-                    system: system.name.name.clone(),
-                    field: system.field.name.clone(),
-                    bindings: scope.known(),
-                    equations,
-                    relations,
-                    equation_spans,
-                    span: system.name.span,
-                });
-            }
-        }
+        // Only units that inference has reported already fail to lower.
+        let lowered = system_equations(source, system, &field.envelope, &scope).ok();
+        check_regimes(source, system, field, &scope, lowered.as_ref(), outcome);
+        outcome.system_equations.extend(lowered);
     }
 }
 
@@ -124,11 +112,12 @@ fn check_regimes(
     system: &SystemDecl,
     field: &Field,
     scope: &Scope,
+    lowered: Option<&SystemEquations>,
     outcome: &mut CheckOutcome,
 ) {
     let diagnostics = &mut outcome.diagnostics;
     let mut reported = BTreeSet::new();
-    for (constraint, verdict) in field.envelope.evaluate(source, scope) {
+    for (index, (constraint, verdict)) in field.envelope.evaluate(source, scope).enumerate() {
         let mut symbols = Vec::new();
         collect_symbols(&constraint.lhs, &mut symbols);
         collect_symbols(&constraint.rhs, &mut symbols);
@@ -187,11 +176,10 @@ fn check_regimes(
                 diagnostics.extend(caused_here);
             }
             Verdict::Undecided { unknowns } if resolved => {
-                match obligation(source, system, scope, constraint, unknowns) {
-                    Ok(obligation) => outcome.obligations.push(obligation),
-                    // Errors in units, which inference has reported too; repeated ones are dropped.
-                    Err(errors) => diagnostics.extend(errors),
-                }
+                let lowered = lowered.and_then(|s| Some((s, s.constraints.get(index)?)));
+                outcome
+                    .obligations
+                    .extend(lowered.map(|(s, c)| obligation(s, c, unknowns)));
             }
             Verdict::Undecided { .. } => {}
         }
@@ -209,61 +197,6 @@ fn responsible_span(system: &SystemDecl, symbols: &[(&str, Span)]) -> Span {
     mentioned(true)
         .or_else(|| mentioned(false))
         .unwrap_or(system.name.span)
-}
-
-fn lower_system_equations(
-    source: &str,
-    system: &SystemDecl,
-    scope: &Scope,
-) -> Result<(Vec<String>, Vec<Relation>, Vec<Span>), Vec<Diagnostic>> {
-    let mut texts = Vec::new();
-    let mut relations = Vec::new();
-    let mut spans = Vec::new();
-    // A valued parameter that is not statically known relates symbolic quantities, like an equation.
-    for param in &system.params {
-        let Some(value) = param.value.as_ref() else {
-            continue;
-        };
-        let is_symbolic = scope
-            .symbols
-            .get(&param.name.name)
-            .is_some_and(|s| s.binding == Binding::Symbolic);
-        if is_symbolic {
-            texts.push(format!("{} = {}", param.name.name, value.span.slice(source)));
-            relations.push(Relation::define(source, &param.name.name, value)?);
-            spans.push(param.span);
-        }
-    }
-    for equation in &system.equations {
-        texts.push(equation.span.slice(source).to_owned());
-        relations.push(Relation::lower(source, &equation.lhs, CmpOp::Eq, &equation.rhs)?);
-        spans.push(equation.span);
-    }
-    Ok((texts, relations, spans))
-}
-
-fn obligation(
-    source: &str,
-    system: &SystemDecl,
-    scope: &Scope,
-    constraint: &Constraint,
-    unknowns: Vec<String>,
-) -> Result<OracleObligation, Vec<Diagnostic>> {
-    let (equations, assumptions, _) = lower_system_equations(source, system, scope)?;
-    let Constraint { lhs, op, rhs, .. } = constraint;
-    Ok(OracleObligation {
-        system: system.name.name.clone(),
-        field: system.field.name.clone(),
-        regime: constraint.span.slice(source).to_owned(),
-        unknowns,
-        bindings: scope.known(),
-        equations,
-        goal: Relation::lower(source, lhs, *op, rhs)?,
-        assumptions,
-        kind: constraint.kind,
-        span: system.name.span,
-        regime_span: constraint.span,
-    })
 }
 
 fn trait_name(item: &Item) -> Option<&Ident> {

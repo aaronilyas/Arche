@@ -47,6 +47,13 @@ impl Scope {
         };
         self.symbols.iter().filter_map(known).collect()
     }
+
+    /// Returns the dimensions of the declared quantities without a statically known value.
+    pub fn symbolic(&self) -> BTreeMap<String, Option<Dimension>> {
+        let symbolic = |(_, symbol): &(&String, &Symbol)| symbol.binding == Binding::Symbolic;
+        let entry = |(name, symbol): (&String, &Symbol)| (name.clone(), symbol.dimension);
+        self.symbols.iter().filter(symbolic).map(entry).collect()
+    }
 }
 
 /// Appends every quantity mentioned in `expr` to `out`, in source order and with repetitions.

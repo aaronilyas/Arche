@@ -33,7 +33,7 @@ pub struct VerificationReport {
     pub obligations: Vec<OracleObligation>,
     /// Balances claimed by diagram nodes, which are never decided statically.
     pub conservation: Vec<ConservationObligation>,
-    /// Lowered equations of systems with `eq:` clauses, for consistency checking.
+    /// Lowered equations and constraints of every system, for consistency checking and simulation.
     #[serde(default)]
     pub system_equations: Vec<SystemEquations>,
 }

@@ -9,6 +9,7 @@ use crate::quantity::Quantity;
 use crate::relation::Relation;
 use crate::scope::Scope;
 use crate::span::Span;
+use crate::units::Dimension;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -67,19 +68,47 @@ pub struct OracleObligation {
     pub regime_span: Span,
 }
 
-/// Lowered equations and statically known SI bindings of one system, for consistency verification.
+/// A `regime:` or `assume:` clause of a system's field in machine form, whatever its static verdict.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SystemConstraint {
+    /// Source text of the comparison.
+    pub text: String,
+    pub kind: ConstraintKind,
+    pub relation: Relation,
+    pub span: Span,
+}
+
+/// `name = value` for a parameter whose value mentions other quantities, so that it follows their changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParamDefinition {
+    pub name: String,
+    /// `L = 2 * R`
+    pub text: String,
+    pub relation: Relation,
+}
+
+/// Everything known about one system in machine form, for consistency verification and simulation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemEquations {
     pub system: String,
     pub field: String,
     /// The system's parameters with statically known SI values.
     pub bindings: BTreeMap<String, Quantity>,
+    /// Declared quantities without a statically known value; the dimension is `None` if undetermined.
+    #[serde(default)]
+    pub symbolic: BTreeMap<String, Option<Dimension>>,
     /// Definitions of symbolic parameters (`L = 2 * R`), then the system's `eq:` statements, as source text.
     pub equations: Vec<String>,
     /// `equations` in machine form, in the same order.
     pub relations: Vec<Relation>,
     /// Source spans of `equations`, in the same order.
     pub equation_spans: Vec<Span>,
+    /// All constraints of the field, in source order, including those decided statically.
+    #[serde(default)]
+    pub constraints: Vec<SystemConstraint>,
+    /// Parameters defined by other quantities, whether or not their value is statically known.
+    #[serde(default)]
+    pub definitions: Vec<ParamDefinition>,
     /// The system's name span.
     pub span: Span,
 }

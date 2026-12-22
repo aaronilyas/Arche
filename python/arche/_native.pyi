@@ -39,13 +39,45 @@ class ErrorMetricsDict(TypedDict):
     name: CategoryMetricDict
     expression: CategoryMetricDict
 
+class QuantityDict(TypedDict):
+    value: float
+    dimension: list[int]
+
+class RelationDict(TypedDict):
+    lhs: list[str | dict[str, Any]]
+    op: Literal["Lt", "Le", "Gt", "Ge", "Eq", "Ne"]
+    rhs: list[str | dict[str, Any]]
+
+class SystemConstraintDict(TypedDict):
+    text: str
+    kind: Literal["Regime", "Assumption"]
+    relation: RelationDict
+    span: SpanDict
+
+class ParamDefinitionDict(TypedDict):
+    name: str
+    text: str
+    relation: RelationDict
+
+class SystemEquationsDict(TypedDict):
+    system: str
+    field: str
+    bindings: dict[str, QuantityDict]
+    symbolic: dict[str, list[int] | None]
+    equations: list[str]
+    relations: list[RelationDict]
+    equation_spans: list[SpanDict]
+    constraints: list[SystemConstraintDict]
+    definitions: list[ParamDefinitionDict]
+    span: SpanDict
+
 class VerificationReportDict(TypedDict):
     status: Literal["Verified", "Conditional", "Rejected"]
     diagnostics: list[DiagnosticDict]
     metrics: ErrorMetricsDict
     obligations: list[dict[str, Any]]
     conservation: list[dict[str, Any]]
-    system_equations: list[dict[str, Any]]
+    system_equations: list[SystemEquationsDict]
 
 def version() -> str: ...
 def verify(source: str) -> VerificationReportDict: ...
