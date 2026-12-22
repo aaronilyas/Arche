@@ -1,165 +1,269 @@
 # Arche
 
-Arche is a hybrid Rust/Python scientific modeling language, dimensional verifier, multi-oracle certifier, differentiable physics simulator, and error-gated RL environment. It checks SI units, validity regimes, idealization assumptions, and hypergraph conservation laws in a zero-`unsafe` Rust kernel, discharges symbolic/numerical proof obligations in parallel Python workers, and turns physical breakdowns into quantitative signals and gradients for ML training.
+**Arche** is a typed scientific programming language, sub-millisecond Rust dimensional/regime verifier, multi-oracle certifier, differentiable physics simulator, and error-gated RL environment.
 
-## Architecture
+It is built for two tightly coupled workflows:
+1. **Verifiable scientific modeling & execution** — write modular `.arc` code with SI units, vectors/matrices, validity regimes (`regime:`), idealization guards (`assume:`), conserving hypergraph diagrams (`diagram`), and pure functions (`fn`), checked and executed in pure Rust (`#![forbid(unsafe_code)]`).
+2. **Training local neural networks & LLMs via physical consequences** — convert every unit mismatch, regime violation, broken idealization, or unstable rollout into a quantitative error magnitude, tiered RL reward, byte-exact token credit assignment mask, or differentiable PyTorch physics loss.
 
-| Path | Role |
-| :--- | :--- |
-| `crates/arche-core/` | Pure Rust (`#![forbid(unsafe_code)]`): lexer, parser, module resolver, SI dimensional algebra, validity envelopes, diagram/conservation validator, and typed `.arc` function interpreter. Zero Python dependencies. |
-| `crates/arche-py/` | Thin PyO3 + Maturin extension (`arche._native`) exposing GIL-released `verify`, `verify_batch`, and `run`. |
-| `python/arche/` | Public Python API: parallel SymPy/SciPy/conservation oracles, deterministic error scoring (`score_verification`), NumPy/SciPy & PyTorch simulators (`SystemSimulator`, `DifferentiableSystem`), RL environments (`CodeRepairEnv`, `NextStateEnv`), error-gated trainer (`ErrorGatedTrainer`), benchmarks, and CLI. |
-| `stdlib/` | Bundled multi-domain `.arc` standard library (`core/traits.arc`, `physics/diffusion.arc`, `physics/mechanics.arc`, `physics/thermodynamics.arc`, `physics/fluids.arc`, `engineering/circuits.arc`). |
+---
 
-## Quickstart
+## System Pipeline
 
-Requires Rust (stable) and Python `>= 3.10`.
-
-```bash
-# Build and install the native extension + `arche` CLI in editable mode
-python -m venv .venv
-.venv/bin/pip install -e ".[dev,ml]"
-.venv/bin/maturin develop
-
-# Verify the Rust kernel and Python test suite
-cargo test
-.venv/bin/pytest
+```text
+.arc source / state prediction
+  │
+  ├─► arche-core (Rust, GIL-released, sub-ms)
+  │     ├─ Lexer, parser, module resolver (`import`), tensor + SI typechecker
+  │     ├─ Static validity-envelope (`regime:` / `assume:`) & diagram hypergraph checker
+  │     └─ Pure-Rust typed evaluator (`arche.run`)
+  │
+  ├─► Parallel Oracles (Python worker pool)
+  │     ├─ SymPy symbolic prover (undecided regime obligations)
+  │     ├─ Conservation oracle (`Conserves` node inflow/outflow balances)
+  │     └─ SciPy numerical consistency oracle (algebraic / static-regime contradictions)
+  │
+  └─► Training & RL Signal Layer
+        ├─ `score_verification()`  → tiered reward [-1, 1], total_error, byte-span weights
+        ├─ `SystemSimulator`       → NumPy/SciPy RK4 & LSODA reference rollouts + margins
+        ├─ `DifferentiableSystem`  → PyTorch autograd next-state + smooth barrier losses
+        └─ `ErrorGatedTrainer`     → instant clipped GD fired only when `error >= threshold`
 ```
 
-Install without `[ml]` if you only need static verification, `arche.run`, and SymPy certification (PyTorch is imported lazily only when using `DifferentiableSystem` or `ErrorGatedTrainer`).
+---
 
-## The `.arc` Language
+## Installation & Quick Check
 
-An `.arc` file combines modular imports, flat composable traits, fields with validity envelopes, concrete physical systems, typed hypergraph diagrams, and executable dimension-checked functions:
+Requires **Rust (stable)** and **Python `>= 3.10`**.
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -e ".[dev,ml]"   # omit `ml` if you only need verification + SymPy
+.venv/bin/maturin develop              # compiles arche._native and installs the `arche` CLI
+
+cargo test && .venv/bin/pytest         # verify Rust kernel (32 tests) + Python suite (34 tests)
+.venv/bin/arche bench --steps 20       # run multi-domain next-state training benchmark
+```
+
+`torch` is imported lazily — `import arche` stays fast and works in lightweight verifier workers without loading PyTorch.
+
+---
+
+## Practical Recipes for RL on Local Models
+
+### 1. Drop-In GRPO / RLVR Reward Function (TRL, Unsloth, vLLM, or Custom Loop)
+
+Use `verify_batch` for high-throughput static rollouts (multi-core Rust, GIL-released) or `certify_batch` when you also want SymPy regime proofs, conservation checks, and SciPy consistency:
+
+```python
+import arche
+from arche import score_verification
+
+def arche_reward_fn(
+    completions: list[str],
+    *,
+    certify: bool = False,
+    timeout: float = 2.0,
+) -> list[float]:
+    """Tiered RLVR reward in [-1.0, 1.0] for local LLM code completions."""
+    if certify:
+        certs = arche.certify_batch(completions, timeout=timeout)
+        return [
+            score_verification(
+                c.report,
+                c.certificates,
+                conservation_certificates=c.conservation_certificates,
+                consistency_certificates=c.consistency_certificates,
+            ).reward
+            for c in certs
+        ]
+    reports = arche.verify_batch(completions)
+    return [score_verification(r).reward for r in reports]
+```
+
+**Reward hierarchy (`score_verification`):**
+
+| Failure Tier | Reward Range | Error Metric Driving Magnitude |
+| :--- | :--- | :--- |
+| Syntax (`E0001`) | `[-1.00, -0.60)` | Parse error count & severity |
+| Units / Names / Diagram (`E0002`, `E0005`, `E0007`…) | `[-0.60, -0.20)` | SI dimensional L1 distance `sum(\|e_exp - e_found\|)` |
+| Hard Regime / Soft Idealization (`E0004`, `E0011`) | `[-0.20, +0.25)` | Normalized SI margin `\|lhs - rhs\| / max(\|rhs\|, 1e-12)` |
+| Symbolic / Consistency Oracle (`E0006`) | `[+0.25, +0.65)` | Proof refutation / numerical residual |
+| Uncertified Conservation Balance | `[+0.65, +0.90)` | Net inflow/outflow imbalance |
+| Fully Verified & Certified | `+1.00` | `total_error == 0.0` |
+
+Invalid programs are rejected in Rust before reaching any Python oracle worker.
+
+---
+
+### 2. Token-Level Credit Assignment & Error-Gated RL on a Local HF Model
+
+Every Rust diagnostic carries exact byte spans, so Arche projects physical errors directly onto the offending tokens (e.g. `m/s` instead of `m^2/s`) via `project_spans_to_tokens`. You can plug those weights straight into a token-level policy-gradient (GRPO/REINFORCE) step that fires **only** when `signal.should_update` (`total_error >= threshold`):
+
+```python
+import torch
+import torch.nn.functional as F
+from transformers import AutoModelForCausalLM, AutoTokenizer
+import arche
+from arche import project_spans_to_tokens, score_verification
+
+model_id = "Qwen/Qwen2.5-Coder-1.5B-Instruct"  # any local HF causal LM
+tokenizer = AutoTokenizer.from_pretrained(model_id, use_fast=True)
+model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.bfloat16).cuda()
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5)
+
+# Suppose `candidate_src` was sampled from the local model:
+report = arche.verify(candidate_src)
+signal = score_verification(report, threshold=0.10)  # parses errors -> reward, spans, gate
+
+if signal.should_update:
+    enc = tokenizer(candidate_src, return_offsets_mapping=True, return_tensors="pt")
+    offsets = [(int(s), int(e)) for s, e in enc["offset_mapping"][0].tolist()][1:]
+    input_ids = enc["input_ids"].cuda()
+
+    logits = model(input_ids=input_ids).logits[:, :-1, :]
+    log_probs = F.log_softmax(logits, dim=-1).gather(-1, input_ids[:, 1:, None]).squeeze(-1)
+
+    # Concentrate negative advantage on the exact tokens causing unit/regime failures
+    span_w = torch.tensor(project_spans_to_tokens(signal.span_penalties, offsets), device=logits.device)
+    token_w = 0.1 + 0.9 * (span_w / span_w.sum().clamp_min(1e-8)) * len(offsets)
+    advantage = signal.reward  # negative for syntax/unit/regime errors, +1.0 when verified
+    loss = -(advantage * token_w * log_probs.squeeze(0)).mean() * signal.update_scale
+
+    optimizer.zero_grad()
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    optimizer.step()
+```
+
+When you have a repaired target sequence (online SFT / distillation), use `ErrorGatedTrainer.step_code_tokens(logits, target_ids, candidate_src, offsets)` directly — it wraps threshold gating, span weighting, gradient clipping, and optimizer stepping in one call.
+
+---
+
+### 3. Multi-Turn Self-Repair Rollout Loop (`CodeRepairEnv` + `CurriculumGenerator`)
+
+`CurriculumGenerator` produces deterministic, disjoint `train` and `eval` parameter splits across valid systems, unit mismatches, regime violations, and overly idealized assumptions (`assume:`):
+
+```python
+from arche import CodeRepairEnv, CurriculumGenerator
+
+curriculum = CurriculumGenerator(seed=42)
+train_tasks = curriculum.sample_train(16)
+eval_tasks = curriculum.sample_eval(16)  # disjoint physical scales (D, L, c, T, k, dt)
+
+env = CodeRepairEnv(max_steps=4, threshold=0.05)
+
+for task in train_tasks:
+    obs = env.reset(task)
+    while True:
+        # Feed `obs.source` + `obs.diagnostics` to your local model to propose a fix:
+        candidate_edit = obs.source  # replace with local LLM generation
+        step = env.step(candidate_edit, certify_oracles=False)
+        if step.done:
+            print(task.name, f"reward={step.reward:.2f}", step.info["breakdown"])
+            break
+```
+
+Use `env.step_batch(candidates, certify_oracles=True)` to score `K` parallel completions per prompt without advancing the episode cursor.
+
+---
+
+### 4. Continuous Next-State Physics World Model (`NextStateEnv` + `DifferentiableSystem`)
+
+Train a local neural network to predict physical next states while backpropagating directly through compiled `.arc` ODE/algebraic dynamics and smooth regime/assumption barriers:
+
+```python
+import math, torch
+from torch import nn
+from arche import CurriculumGenerator, ErrorGatedTrainer, NextStateEnv, ReplayBuffer
+
+gen = CurriculumGenerator(seed=0)
+train_sc = gen.sample_train(16, valid_only=True)
+eval_sc = gen.sample_eval(12, valid_only=True)
+env = NextStateEnv.from_scenario(train_sc[0])
+
+class NextStateNet(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.net = nn.Sequential(nn.Linear(3, 32), nn.Tanh(), nn.Linear(32, 1))
+
+    def forward(self, state: dict[str, float], controls: dict[str, float], dt: float):
+        x = torch.tensor(
+            [(math.log(controls["D"]) + 21.0) / 3.0, (math.log(controls["k"]) - 9.0) / 2.0, math.log(dt)],
+            dtype=torch.float32,
+        )
+        c0 = torch.tensor(state["c"], dtype=torch.float64)
+        return {"c": c0 * (1.0 + self.net(x).squeeze().to(torch.float64))}
+
+model = NextStateNet()
+trainer = ErrorGatedTrainer(
+    model,
+    torch.optim.Adam(model.parameters(), lr=3e-2),
+    threshold=0.015,                      # instant GD fires only on large enough error
+    replay_ratio=0.25,                    # mixes replay samples to prevent forgetting
+    replay_buffer=ReplayBuffer(capacity=256, seed=0),
+)
+
+for epoch in range(10):
+    for sc in train_sc:
+        rec = trainer.step_next_state(env, sc.initial_state, controls=sc.controls, dt=sc.dt)
+```
+
+---
+
+## `.arc` Language & Pure-Rust Runtime
+
+An `.arc` file supports module `import`s, composable `trait`s, `field` validity envelopes (`regime:` hard laws vs. `assume:` soft idealizations), `system` equations, conserving `diagram` hypergraphs, typed vectors/matrices (`vec2`/`vec3`/`mat2`/`mat3`), and pure executable functions (`fn`, `let`/`let mut`, `if`/`else`, `for i in a..b`):
 
 ```arc
 import core::traits;
 
-trait HasOscillator {
-    x: m; v: m/s; k_spring: N/m; c_damp: N*s/m;
-}
-
-field DampedMechanics : HasMass + HasOscillator {
-    speed: m/s; c_light: m/s;
-    regime: m > 0;                      // hard physical validity constraint
-    regime: k_spring > 0;
-    regime: c_damp >= 0;
-    assume: speed < 0.01 * c_light;     // soft idealization guard
-}
-
-system DampedOscillator : DampedMechanics {
-    params:
-        m = 2 kg, k_spring = 18 N/m, c_damp = 0.4 N*s/m,
-        c_light = 299792458 m/s, x = 0.2 m, v = 0 m/s, speed = abs(v);
-    eq: ddt(x) = v;
-    eq: ddt(v) = -(k_spring * x + c_damp * v) / m;
-}
-
-diagram RCBranch {
-    node supply (out i: Current, out v: Voltage);
-    node junction : Conserves (in i: Current, in v: Voltage, out a: Current, out b: Current);
-    node r_load (in i: Current);
-    node c_load (in i: Current);
-    wire supply.i -> junction.i;
-    wire supply.v -> junction.v;
-    wire junction.a -> r_load.i;
-    wire junction.b -> c_load.i;
+field DampedMechanics : HasMass {
+    x: m; v: m/s; k_spring: N/m; c_damp: N*s/m; speed: m/s; c_light: m/s;
+    regime: m > 0;                      // hard physical law
+    regime: k_spring > 0 && c_damp >= 0;
+    assume: speed < 0.01 * c_light;     // soft non-relativistic idealization
 }
 
 fn kinetic_energy(m: kg, v: vec3<m/s>) -> J {
     let speed = norm(v);
     0.5 * m * speed^2
 }
-
-fn decay(x0: mol/m^3, k: 1/s, dt: s, steps: 1) -> mol/m^3 {
-    let mut x = x0;
-    for i in 0..steps {
-        if x > 0 mol/m^3 { x = x - k * x * dt; } else { x = 0 mol/m^3; }
-    }
-    x
-}
 ```
 
-Supported constructs include SI units and prefixes (`nm`, `µm`, `kOhm`, `uF`, `Pa*s`, `J/(mol*K)`), `vec2`/`vec3`/`mat2`/`mat3` with SI unit tags, `bool`, `let`/`let mut`, `if`/`else`, `for i in a..b`, differential operators (`ddt`, `grad`, `div`, `curl`, `laplacian`), and vector builtins (`dot`, `cross`, `norm`).
-
-## Verification, Oracles, and Pure-Rust Execution
+Execute verified `.arc` functions directly in Rust from Python with automatic SI conversion:
 
 ```python
 import arche
-
-source = (arche.library.STDLIB / "physics/diffusion.arc").read_text()
-
-# Fast GIL-released static verification (single or parallel batch)
-report = arche.verify(source)
-reports = arche.verify_batch([source, "fn ok() -> 1 { 1 }"])
-signal = arche.score_verification(report)  # quantitative error, tiered reward, span penalties
-
-# End-to-end certification: Rust static check + SymPy regimes + conservation + SciPy consistency
-cert = arche.certify(source, timeout=5.0)
-certs = arche.certify_batch([source], timeout=5.0)
-assert cert.passed
-
-# Execute typed `.arc` functions directly in the Rust runtime
-mech = (arche.library.STDLIB / "physics/mechanics.arc").read_text()
-out = arche.run(mech, "kinetic_energy", {"m": {"value": 2, "unit": "kg"}, "v": {"value": [3, 4, 0], "unit": "m/s"}})
-assert out["value"]["value"] == 25.0  # Joules in SI base units
-```
-
-## Simulation and Error-Gated RL Training
-
-`SystemSimulator` (NumPy/SciPy RK4 & LSODA) and `DifferentiableSystem` (PyTorch autograd) compile verified systems into executable time-steppers that track constraint margins (`regime:` and `assume:`), equation residuals, and conservation balances at every step:
-
-```python
-import torch
-from arche import (
-    CodeRepairEnv,
-    DifferentiableSystem,
-    ErrorGatedTrainer,
-    NextStateEnv,
-    SystemSimulator,
-)
 from arche.library import STDLIB
 
-src = (STDLIB / "physics/thermodynamics.arc").read_text()
-
-# Reference simulation & consequence detection
-sim = SystemSimulator.from_source(src, "NewtonCooling")
-step = sim.step({"T": 360.0}, dt=1.0)  # step.next_state, step.valid, step.regime_margins
-
-# Differentiable physics loss for gradient-based learning
-diff = DifferentiableSystem.from_source(src, "NewtonCooling")
-t_pred = torch.tensor(355.0, dtype=torch.float64, requires_grad=True)
-loss = diff.physics_loss({"T": 360.0}, {"T": t_pred}, dt=1.0)
-loss.backward()
-
-# Stateful RL environments & instant error-gated gradient updates
-code_env = CodeRepairEnv(max_steps=4)
-state_env = NextStateEnv.from_source(src, "NewtonCooling", default_dt=1.0)
-# ErrorGatedTrainer triggers scaled, clipped GD immediately when error >= threshold
+mech = (STDLIB / "physics/mechanics.arc").read_text()
+out = arche.run(mech, "kinetic_energy", {"m": {"value": 2, "unit": "kg"}, "v": {"value": [3, 4, 0], "unit": "m/s"}})
+assert out["value"]["value"] == 25.0  # Joules [L^2 M T^-2]
 ```
 
-## CLI Usage
+---
+
+## CLI & Standard Library
 
 ```bash
-# Static verification + error scoring (exit 0 if Verified/Conditional without diagnostics)
-arche check stdlib/physics/diffusion.arc [--json] [-I path]
-
-# Full static + SymPy + conservation + SciPy certification (exit 0 iff certified)
-arche certify stdlib/engineering/circuits.arc [--timeout 5.0] [--json] [-I path]
-
-# Execute a typed `.arc` function with SI-unit or JSON inputs
-arche run stdlib/physics/mechanics.arc kinetic_energy \
-    --input "m=2 kg" --input "v=[3,4,0] m/s" [--json] [-I path]
-
-# Run the multi-domain next-state error-gated training benchmark (diffusion, thermodynamics, circuits)
-arche bench --steps 40 --seed 0 [--json]
+arche check stdlib/physics/diffusion.arc [--json] [-I dir]    # static check + error score
+arche certify stdlib/engineering/circuits.arc [--timeout 5.0] # static + SymPy + conservation + SciPy
+arche run stdlib/physics/mechanics.arc kinetic_energy --input "m=2 kg" --input "v=[3,4,0] m/s"
+arche bench --steps 40 --seed 0 [--json]                      # multi-domain RL benchmark
 ```
 
-## Standard Library
+| Module | Contents |
+| :--- | :--- |
+| [stdlib/core/traits.arc](stdlib/core/traits.arc) | `Conserves`, `HasDiffusion`, `HasFreeEnergy`, `HasTemperature`, `HasMass`, `HasContinuum` |
+| [stdlib/physics/diffusion.arc](stdlib/physics/diffusion.arc) | `FickianDiffusion`, `GlucoseInWater` (continuum, stability, 2nd-law obligations) |
+| [stdlib/physics/mechanics.arc](stdlib/physics/mechanics.arc) | `DampedOscillator`, non-relativistic guard, `vec3` `kinetic_energy` / `step_oscillator` |
+| [stdlib/physics/thermodynamics.arc](stdlib/physics/thermodynamics.arc) | `NewtonCooling`, ideal-gas low-pressure guard, entropy production |
+| [stdlib/physics/fluids.arc](stdlib/physics/fluids.arc) | `LaminarPipeFlow`, `Re < 2300` & `Ma < 0.3` guards, `reynolds_number` |
+| [stdlib/engineering/circuits.arc](stdlib/engineering/circuits.arc) | `RCDischarge`, Kirchhoff conserving `RCBranch` diagram, `rc_step` |
 
-- `stdlib/core/traits.arc` — Shared capabilities (`Conserves`, `HasDiffusion`, `HasFreeEnergy`, `HasTemperature`, `HasMass`, `HasContinuum`).
-- `stdlib/physics/diffusion.arc` — Fickian diffusion (`GlucoseInWater`) with continuum, stability, and second-law obligations.
-- `stdlib/physics/mechanics.arc` — Damped harmonic oscillator (`DampedOscillator`), non-relativistic idealization guard, and `vec3` helpers (`kinetic_energy`, `momentum`, `step_oscillator`).
-- `stdlib/physics/thermodynamics.arc` — Ideal gas & Newtonian thermal relaxation (`NewtonCooling`) with entropy production and low-pressure idealization.
-- `stdlib/physics/fluids.arc` — Hagen-Poiseuille viscous pipe flow (`LaminarPipeFlow`) with laminar (`Re < 2300`) and incompressible (`Ma < 0.3`) guards.
-- `stdlib/engineering/circuits.arc` — Linear RC discharge (`RCDischarge`), Kirchhoff current-conserving diagram (`RCBranch`), and `rc_step`.
+## Repository Layout
+
+- `crates/arche-core/` — Pure Rust (`#![forbid(unsafe_code)]`, `thiserror`, zero Python deps): parser, resolver, SI/tensor typechecker, regime/diagram checker, runtime.
+- `crates/arche-py/` — Thin PyO3 + Maturin bridge (`arche._native`: `verify`, `verify_batch`, `run`).
+- `python/arche/` — `scoring.py`, `certification.py`, `oracles/`, `sim/`, `env/`, `trainer/`, `cli.py`.
