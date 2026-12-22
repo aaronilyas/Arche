@@ -131,6 +131,8 @@ fn static_regime_pass() {
     for params in ["length_scale = 1e-6 m", "R = 1 µm, length_scale = R / 2"] {
         let report = verify_source(&membrane(params));
         assert_eq!(report.status, Status::Verified, "{report:#?}");
+        assert_eq!(report.system_equations.len(), 1);
+        assert_eq!(report.system_equations[0].relations.len(), 2);
     }
 }
 

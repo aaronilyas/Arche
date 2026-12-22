@@ -45,6 +45,7 @@ class VerificationReportDict(TypedDict):
     metrics: ErrorMetricsDict
     obligations: list[dict[str, Any]]
     conservation: list[dict[str, Any]]
+    system_equations: list[dict[str, Any]]
 
 def version() -> str: ...
 def verify(source: str) -> VerificationReportDict: ...

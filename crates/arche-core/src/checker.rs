@@ -1,5 +1,5 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
-//! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (sorted `Diagnostic`s, `OracleObligation`s, `ConservationObligation`s).
+//! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (sorted `Diagnostic`s, `OracleObligation`s, `ConservationObligation`s, `SystemEquations`).
 
 use crate::ast::{CmpOp, Constraint, ConstraintKind, Ident, Item, Program, SystemDecl};
 use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unresolved, Field};
@@ -8,7 +8,7 @@ use crate::diagram::{check_diagram, ConservationObligation};
 use crate::error::ArcheError;
 use crate::infer::Inference;
 use crate::params::bind_params;
-use crate::regime::{OracleObligation, Verdict};
+use crate::regime::{OracleObligation, SystemEquations, Verdict};
 use crate::relation::Relation;
 use crate::scope::{collect_symbols, Binding, Scope};
 use crate::span::Span;
@@ -25,6 +25,9 @@ pub struct CheckOutcome {
     pub obligations: Vec<OracleObligation>,
     /// Balances claimed by diagram nodes, by diagram, node, and conserved quantity in source order.
     pub conservation: Vec<ConservationObligation>,
+    /// Lowered equations of each system with `eq:` clauses, for numerical/symbolic consistency checking.
+    #[serde(default)]
+    pub system_equations: Vec<SystemEquations>,
 }
 
 /// Checks `program`, which must have been parsed from `source`.
@@ -98,6 +101,21 @@ fn check_system(
     }
     if let Some(field) = field {
         check_regimes(source, system, field, &scope, outcome);
+        if !system.equations.is_empty() {
+            if let Ok((equations, relations, equation_spans)) =
+                lower_system_equations(source, system, &scope)
+            {
+                outcome.system_equations.push(SystemEquations {
+                    system: system.name.name.clone(),
+                    field: system.field.name.clone(),
+                    bindings: scope.known(),
+                    equations,
+                    relations,
+                    equation_spans,
+                    span: system.name.span,
+                });
+            }
+        }
     }
 }
 
@@ -193,6 +211,37 @@ fn responsible_span(system: &SystemDecl, symbols: &[(&str, Span)]) -> Span {
         .unwrap_or(system.name.span)
 }
 
+fn lower_system_equations(
+    source: &str,
+    system: &SystemDecl,
+    scope: &Scope,
+) -> Result<(Vec<String>, Vec<Relation>, Vec<Span>), Vec<Diagnostic>> {
+    let mut texts = Vec::new();
+    let mut relations = Vec::new();
+    let mut spans = Vec::new();
+    // A valued parameter that is not statically known relates symbolic quantities, like an equation.
+    for param in &system.params {
+        let Some(value) = param.value.as_ref() else {
+            continue;
+        };
+        let is_symbolic = scope
+            .symbols
+            .get(&param.name.name)
+            .is_some_and(|s| s.binding == Binding::Symbolic);
+        if is_symbolic {
+            texts.push(format!("{} = {}", param.name.name, value.span.slice(source)));
+            relations.push(Relation::define(source, &param.name.name, value)?);
+            spans.push(param.span);
+        }
+    }
+    for equation in &system.equations {
+        texts.push(equation.span.slice(source).to_owned());
+        relations.push(Relation::lower(source, &equation.lhs, CmpOp::Eq, &equation.rhs)?);
+        spans.push(equation.span);
+    }
+    Ok((texts, relations, spans))
+}
+
 fn obligation(
     source: &str,
     system: &SystemDecl,
@@ -200,18 +249,7 @@ fn obligation(
     constraint: &Constraint,
     unknowns: Vec<String>,
 ) -> Result<OracleObligation, Vec<Diagnostic>> {
-    // A valued parameter that is not statically known relates symbolic quantities, like an equation.
-    let definitions = system.params.iter().filter_map(|param| {
-        let (name, value) = (&param.name.name, param.value.as_ref()?);
-        let symbolic = scope.symbols.get(name)?.binding == Binding::Symbolic;
-        let text = || format!("{name} = {}", value.span.slice(source));
-        symbolic.then(|| (text(), Relation::define(source, name, value)))
-    });
-    let equations = system.equations.iter().map(|e| {
-        let relation = Relation::lower(source, &e.lhs, CmpOp::Eq, &e.rhs);
-        (e.span.slice(source).to_owned(), relation)
-    });
-    let (equations, assumptions): (Vec<_>, Vec<_>) = definitions.chain(equations).unzip();
+    let (equations, assumptions, _) = lower_system_equations(source, system, scope)?;
     let Constraint { lhs, op, rhs, .. } = constraint;
     Ok(OracleObligation {
         system: system.name.name.clone(),
@@ -221,7 +259,7 @@ fn obligation(
         bindings: scope.known(),
         equations,
         goal: Relation::lower(source, lhs, *op, rhs)?,
-        assumptions: assumptions.into_iter().collect::<Result<_, _>>()?,
+        assumptions,
         kind: constraint.kind,
         span: system.name.span,
         regime_span: constraint.span,

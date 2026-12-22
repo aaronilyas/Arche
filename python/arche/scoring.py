@@ -1,5 +1,5 @@
-"""Deterministic error-scoring, tiered RL rewards, and token-span credit assignment for Arche reports.
-Inputs: verification report `dict`, `Certificate` sequence, and token offset spans; outputs: `ErrorSignal`, `list[float]`."""
+"""Deterministic error-scoring and tiered RL rewards for Arche static and oracle verification reports.
+Inputs: verification report `dict` and regime/conservation/consistency `Certificate`s; outputs: `ErrorSignal`."""
 
 from __future__ import annotations
 
@@ -9,6 +9,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from arche.oracles.sympy_oracle import Certificate
+from arche.scoring_spans import SpanPenalty, extract_offsets, project_spans_to_tokens
+
+__all__ = [
+    "CATEGORIES",
+    "DEFAULT_WEIGHTS",
+    "ErrorSignal",
+    "SpanPenalty",
+    "project_spans_to_tokens",
+    "score_verification",
+]
 
 CATEGORIES: tuple[str, ...] = (
     "syntax",
@@ -57,19 +67,6 @@ _CATEGORY_BY_CODE_OR_KIND: dict[str, str] = {
 
 
 @dataclass(frozen=True)
-class SpanPenalty:
-    """Byte/character source range paired with normalized credit-assignment weight and diagnostic tags."""
-
-    start_offset: int
-    end_offset: int
-    weight: float
-    code: str
-    kind: str
-    category: str
-    severity: float
-
-
-@dataclass(frozen=True)
 class ErrorSignal:
     """Quantitative loss, tiered RL reward, per-category breakdown, and span-level credit assignment."""
 
@@ -100,18 +97,6 @@ def _resolve_weights(weights: Mapping[str, float] | None) -> dict[str, float]:
     return resolved
 
 
-def _extract_offsets(span: Mapping[str, Any] | None) -> tuple[int, int] | None:
-    if not isinstance(span, Mapping):
-        return None
-    start, end = span.get("start"), span.get("end")
-    if not isinstance(start, Mapping) or not isinstance(end, Mapping):
-        return None
-    s_off, e_off = start.get("offset"), end.get("offset")
-    if isinstance(s_off, int) and isinstance(e_off, int):
-        return (s_off, max(s_off, e_off))
-    return None
-
-
 def _diagnostic_severity(diagnostic: Mapping[str, Any]) -> float:
     raw = diagnostic.get("severity")
     if isinstance(raw, (int, float)) and math.isfinite(raw) and raw > 0.0:
@@ -129,17 +114,16 @@ def _diagnostic_severity(diagnostic: Mapping[str, Any]) -> float:
     return 1.0
 
 
-def _oracle_severity(certificate: Certificate | None, is_assumption: bool) -> float:
-    kind_scale = 0.5 if is_assumption else 1.0
+def _certificate_severity(certificate: Certificate | None, *, pending: float, scale: float = 1.0) -> float:
     if certificate is None:
-        return 0.25 * kind_scale
+        return pending * scale
     if certificate.passed:
         return 0.0
     base = 0.5 if certificate.message.startswith(("undecided", "timeout")) else 1.0
     residual = certificate.residual
     if residual is not None and math.isfinite(residual):
-        return kind_scale * base * (1.0 + math.log1p(abs(residual)))
-    return kind_scale * base
+        return scale * base * (1.0 + math.log1p(abs(residual)))
+    return scale * base
 
 
 def _tiered_reward(breakdown: Mapping[str, float]) -> float:
@@ -167,6 +151,8 @@ def score_verification(
     report: Mapping[str, Any],
     certificates: Sequence[Certificate] = (),
     *,
+    conservation_certificates: Sequence[Certificate] = (),
+    consistency_certificates: Sequence[Certificate] = (),
     threshold: float = 0.1,
     weights: Mapping[str, float] | None = None,
 ) -> ErrorSignal:
@@ -178,14 +164,9 @@ def score_verification(
     raw_spans: list[tuple[int, int, float, str, str, str, float]] = []
 
     def add_span(
-        span: Mapping[str, Any] | None,
-        weighted: float,
-        code: str,
-        kind: str,
-        category: str,
-        severity: float,
+        span: Mapping[str, Any] | None, weighted: float, code: str, kind: str, category: str, severity: float
     ) -> None:
-        offsets = _extract_offsets(span)
+        offsets = extract_offsets(span)
         if offsets is not None and weighted > 0.0:
             raw_spans.append((offsets[0], offsets[1], weighted, code, kind, category, severity))
 
@@ -201,38 +182,58 @@ def score_verification(
     obligations = tuple(report.get("obligations", ()))
     for idx, obligation in enumerate(obligations):
         cert = certificates[idx] if idx < len(certificates) else None
-        severity = _oracle_severity(cert, obligation.get("kind") == "Assumption")
-        if severity <= 0.0:
-            continue
-        weighted = resolved_weights["oracle"] * severity
-        breakdown["oracle"] += weighted
-        kind = "OraclePending" if cert is None else "OracleFailed"
-        add_span(obligation.get("regime_span") or obligation.get("span"), weighted, "E0006", kind, "oracle", severity)
-
-    for extra_cert in certificates[len(obligations) :]:
-        severity = _oracle_severity(extra_cert, is_assumption=False)
+        scale = 0.5 if obligation.get("kind") == "Assumption" else 1.0
+        severity = _certificate_severity(cert, pending=0.25, scale=scale)
+        if severity > 0.0:
+            weighted = resolved_weights["oracle"] * severity
+            breakdown["oracle"] += weighted
+            kind = "OraclePending" if cert is None else "OracleFailed"
+            add_span(obligation.get("regime_span") or obligation.get("span"), weighted, "E0006", kind, "oracle", severity)
+    for extra in certificates[len(obligations) :]:
+        severity = _certificate_severity(extra, pending=0.0)
         if severity > 0.0:
             breakdown["oracle"] += resolved_weights["oracle"] * severity
 
-    for balance in report.get("conservation", ()):
-        severity = 0.5
-        weighted = resolved_weights["conservation"] * severity
-        breakdown["conservation"] += weighted
-        add_span(balance.get("span"), weighted, "CONS", "ConservationObligation", "conservation", severity)
+    sys_eqs = tuple(report.get("system_equations", ()))
+    for idx, sys_eq in enumerate(sys_eqs):
+        cert = consistency_certificates[idx] if idx < len(consistency_certificates) else None
+        severity = _certificate_severity(cert, pending=0.0)
+        if severity > 0.0:
+            weighted = resolved_weights["oracle"] * severity
+            breakdown["oracle"] += weighted
+            add_span(sys_eq.get("span"), weighted, "E0006", "EquationInconsistent", "oracle", severity)
+    for extra in consistency_certificates[len(sys_eqs) :]:
+        severity = _certificate_severity(extra, pending=0.0)
+        if severity > 0.0:
+            breakdown["oracle"] += resolved_weights["oracle"] * severity
+
+    balances = tuple(report.get("conservation", ()))
+    for idx, balance in enumerate(balances):
+        cert = conservation_certificates[idx] if idx < len(conservation_certificates) else None
+        severity = _certificate_severity(cert, pending=0.5)
+        if severity > 0.0:
+            weighted = resolved_weights["conservation"] * severity
+            breakdown["conservation"] += weighted
+            kind = "ConservationObligation" if cert is None else "ConservationViolated"
+            add_span(balance.get("span"), weighted, "CONS", kind, "conservation", severity)
+    for extra in conservation_certificates[len(balances) :]:
+        severity = _certificate_severity(extra, pending=0.0)
+        if severity > 0.0:
+            breakdown["conservation"] += resolved_weights["conservation"] * severity
 
     total_span_weight = sum(entry[2] for entry in raw_spans)
     raw_spans.sort(key=lambda item: (item[0], item[1], item[3], item[4]))
     span_penalties = tuple(
         SpanPenalty(
-            start_offset=start,
-            end_offset=end,
+            start_offset=s,
+            end_offset=e,
             weight=(raw_w / total_span_weight) if total_span_weight > 0.0 else 0.0,
             code=code,
             kind=kind,
-            category=category,
-            severity=severity,
+            category=cat,
+            severity=sev,
         )
-        for start, end, raw_w, code, kind, category, severity in raw_spans
+        for s, e, raw_w, code, kind, cat, sev in raw_spans
     )
 
     total_error = _saturate(sum(breakdown.values()))
@@ -245,40 +246,3 @@ def score_verification(
         should_update=should_update,
         update_scale=total_error if should_update else 0.0,
     )
-
-
-def project_spans_to_tokens(
-    span_penalties: Sequence[SpanPenalty],
-    token_offsets: Sequence[tuple[int, int]],
-) -> list[float]:
-    """Projects normalized `SpanPenalty` weights onto token offset ranges `(start, end)`."""
-    if not token_offsets:
-        return []
-    weights = [0.0] * len(token_offsets)
-    non_empty = [i for i, (ts, te) in enumerate(token_offsets) if te > ts]
-
-    for penalty in span_penalties:
-        if penalty.weight <= 0.0 or not math.isfinite(penalty.weight):
-            continue
-        p_start, p_end = penalty.start_offset, penalty.end_offset
-        if p_end > p_start:
-            overlaps = [
-                (idx, ov)
-                for idx in non_empty
-                if (ov := min(p_end, token_offsets[idx][1]) - max(p_start, token_offsets[idx][0])) > 0
-            ]
-            total_overlap = sum(ov for _, ov in overlaps)
-            if total_overlap > 0:
-                for idx, ov in overlaps:
-                    weights[idx] += penalty.weight * (ov / total_overlap)
-        elif non_empty:
-            weights[_point_token(p_start, token_offsets, non_empty)] += penalty.weight
-    return weights
-
-
-def _point_token(offset: int, token_offsets: Sequence[tuple[int, int]], non_empty: Sequence[int]) -> int:
-    for idx in non_empty:
-        if token_offsets[idx][0] <= offset < token_offsets[idx][1]:
-            return idx
-    before = [idx for idx in non_empty if token_offsets[idx][1] <= offset]
-    return before[-1] if before else non_empty[0]

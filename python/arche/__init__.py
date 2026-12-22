@@ -2,7 +2,7 @@
 Inputs: source `str`, file paths, reports; outputs: version `str`, report `dict`s, `Certification`, `Certificate`, `ErrorSignal`."""
 
 from arche._native import verify, verify_batch, version
-from arche.certification import Certification, certify
+from arche.certification import Certification, certify, certify_batch
 from arche.library import load
 from arche.oracles.sympy_oracle import Certificate
 from arche.scoring import (
@@ -21,6 +21,7 @@ __all__ = [
     "SpanPenalty",
     "__version__",
     "certify",
+    "certify_batch",
     "load",
     "project_spans_to_tokens",
     "score_verification",

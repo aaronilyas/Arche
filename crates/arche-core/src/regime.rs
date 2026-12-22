@@ -1,5 +1,5 @@
 //! Validity envelopes: a field's regime constraints, judged against a scope of parameter bindings.
-//! Inputs: `&ValidityEnvelope`, `&Scope`, `&str` source; outputs: `Verdict` per `Constraint`, `OracleObligation`.
+//! Inputs: `&ValidityEnvelope`, `&Scope`, `&str` source; outputs: `Verdict` per `Constraint`, `OracleObligation`, `SystemEquations`.
 
 use crate::ast::{CmpOp, Constraint, ConstraintKind};
 use crate::diagnostic::Diagnostic;
@@ -65,6 +65,23 @@ pub struct OracleObligation {
     /// The system's name.
     pub span: Span,
     pub regime_span: Span,
+}
+
+/// Lowered equations and statically known SI bindings of one system, for consistency verification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SystemEquations {
+    pub system: String,
+    pub field: String,
+    /// The system's parameters with statically known SI values.
+    pub bindings: BTreeMap<String, Quantity>,
+    /// Definitions of symbolic parameters (`L = 2 * R`), then the system's `eq:` statements, as source text.
+    pub equations: Vec<String>,
+    /// `equations` in machine form, in the same order.
+    pub relations: Vec<Relation>,
+    /// Source spans of `equations`, in the same order.
+    pub equation_spans: Vec<Span>,
+    /// The system's name span.
+    pub span: Span,
 }
 
 impl ValidityEnvelope {

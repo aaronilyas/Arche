@@ -39,7 +39,7 @@ pub use error::{ArcheError, ERROR_SCHEMA_VERSION};
 pub use metrics::{error_severity, CategoryMetric, ErrorMetrics};
 pub use parser::{parse, ParseOutcome};
 pub use quantity::Quantity;
-pub use regime::{OracleObligation, ValidityEnvelope};
+pub use regime::{OracleObligation, SystemEquations, ValidityEnvelope};
 pub use relation::{Instruction, Relation};
 pub use span::{Position, Span};
 pub use units::Dimension;

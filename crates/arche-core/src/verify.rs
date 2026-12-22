@@ -6,7 +6,7 @@ use crate::diagnostic::Diagnostic;
 use crate::diagram::ConservationObligation;
 use crate::metrics::ErrorMetrics;
 use crate::parser::{parse, ParseOutcome};
-use crate::regime::OracleObligation;
+use crate::regime::{OracleObligation, SystemEquations};
 use serde::{Deserialize, Serialize};
 
 /// The overall verdict on a source file.
@@ -33,6 +33,9 @@ pub struct VerificationReport {
     pub obligations: Vec<OracleObligation>,
     /// Balances claimed by diagram nodes, which are never decided statically.
     pub conservation: Vec<ConservationObligation>,
+    /// Lowered equations of systems with `eq:` clauses, for consistency checking.
+    #[serde(default)]
+    pub system_equations: Vec<SystemEquations>,
 }
 
 /// Parses and statically checks `source`.
@@ -63,5 +66,6 @@ pub fn verify_source(source: &str) -> VerificationReport {
         metrics,
         obligations: outcome.obligations,
         conservation: outcome.conservation,
+        system_equations: outcome.system_equations,
     }
 }

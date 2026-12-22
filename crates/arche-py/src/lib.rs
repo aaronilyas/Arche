@@ -15,7 +15,7 @@ fn version() -> &'static str {
 /// Parse and statically check one `.arc` program, given as a `str`.
 ///
 /// Returns the verification report as a dict with the keys `status` ("Verified", "Conditional" or
-/// "Rejected"), `diagnostics`, `metrics`, `obligations` and `conservation`. An invalid program is
+/// "Rejected"), `diagnostics`, `metrics`, `obligations`, `conservation`, and `system_equations`. An invalid program is
 /// reported in `diagnostics`, never raised. The GIL is released while checking.
 #[pyfunction]
 fn verify(py: Python<'_>, source: String) -> PyResult<Bound<'_, PyAny>> {
