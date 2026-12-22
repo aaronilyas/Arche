@@ -32,13 +32,13 @@ pub struct TraitDecl {
     pub span: Span,
 }
 
-/// `field Name : TraitA + TraitB { regime: ...; quantity: unit; ... }` — a bundle with a validity envelope.
+/// `field Name : TraitA + TraitB { regime: ...; assume: ...; quantity: unit; ... }` — a bundle with a validity envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldDecl {
     pub name: Ident,
     pub traits: Vec<Ident>,
     pub quantities: Vec<QuantityDecl>,
-    /// Conjunction of all `regime:` clauses; `&&` and chained comparisons are already split.
+    /// Conjunction of all `regime:` and `assume:` clauses; `&&` and chained comparisons are already split.
     pub regimes: Vec<Constraint>,
     pub span: Span,
 }
@@ -132,12 +132,22 @@ pub struct Equation {
     pub span: Span,
 }
 
+/// Distinguishes hard physical regime laws (`regime:`) from explicit modeling idealizations (`assume:`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConstraintKind {
+    #[default]
+    Regime,
+    Assumption,
+}
+
 /// A single comparison; `span` covers exactly `lhs op rhs`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Constraint {
     pub lhs: Expr,
     pub op: CmpOp,
     pub rhs: Expr,
+    #[serde(default)]
+    pub kind: ConstraintKind,
     pub span: Span,
 }
 

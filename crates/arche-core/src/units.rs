@@ -1,5 +1,5 @@
 //! Compile-time and runtime SI dimensional algebra over the seven base dimensions `[L, M, T, I, Θ, N, J]`.
-//! Inputs: `[i8; 7]`, `i8` exponents, and `Dimension`; outputs: `Dimension`, `Option<Dimension>`, `Result<Dimension, ArcheError>`, `[i8; 7]`, `bool`.
+//! Inputs: `[i8; 7]`, `i8` exponents, and `Dimension`; outputs: `Dimension`, `Option<Dimension>`, `Result<Dimension, ArcheError>`, `[i8; 7]`, `u16`, `bool`.
 
 use crate::error::ArcheError;
 use serde::{Deserialize, Serialize};
@@ -133,6 +133,18 @@ impl Dimension {
         self.pow_const(exp)
     }
 
+    /// Returns the L1 (Manhattan) distance across the seven SI base exponents `[L, M, T, I, Θ, N, J]`.
+    pub const fn l1_distance(self, other: Self) -> u16 {
+        let mut sum = 0u16;
+        let mut i = 0;
+        while i < 7 {
+            let diff = (self.0[i] as i16) - (other.0[i] as i16);
+            sum += diff.unsigned_abs();
+            i += 1;
+        }
+        sum
+    }
+
     /// Verifies that two dimensions match for addition.
     pub fn add_checked(self, rhs: Self) -> Result<Self, ArcheError> {
         if self == rhs {
@@ -142,6 +154,7 @@ impl Dimension {
                 operation: "+".to_owned(),
                 expected: self,
                 found: rhs,
+                distance: self.l1_distance(rhs),
             })
         }
     }
@@ -155,6 +168,7 @@ impl Dimension {
                 operation: "-".to_owned(),
                 expected: self,
                 found: rhs,
+                distance: self.l1_distance(rhs),
             })
         }
     }

@@ -6,7 +6,7 @@ use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 /// Schema version for serialized [`ArcheError`] JSON payloads.
-pub const ERROR_SCHEMA_VERSION: &str = "1.2.0";
+pub const ERROR_SCHEMA_VERSION: &str = "1.3.0";
 
 #[derive(Serialize)]
 struct ArcheErrorWireRef<'a> {
@@ -31,7 +31,7 @@ macro_rules! define_arche_errors {
         $variant:ident { $($field:ident : $ty:ty),* $(,)? }
     ),* $(,)?) => {
         /// Structured error type for the Arche language and compiler toolchain.
-        #[derive(Debug, Clone, PartialEq, Eq, Error)]
+        #[derive(Debug, Clone, PartialEq, Error)]
         pub enum ArcheError {
             $(
                 #[error($msg)]
@@ -111,6 +111,7 @@ define_arche_errors! {
         operation: String,
         expected: Dimension,
         found: Dimension,
+        distance: u16,
     },
     #[code("E0003")]
     #[error("missing trait `{missing_trait}` on `{target}`")]
@@ -123,6 +124,9 @@ define_arche_errors! {
     RegimeViolated {
         regime: String,
         reason: String,
+        lhs_si: f64,
+        rhs_si: f64,
+        margin: f64,
     },
     #[code("E0005")]
     #[error("diagram port mismatch between `{source_port}` and `{target_port}`: {reason}")]
@@ -130,6 +134,7 @@ define_arche_errors! {
         source_port: String,
         target_port: String,
         reason: String,
+        distance: Option<u16>,
     },
     #[code("E0006")]
     #[error("oracle `{oracle}` failed: {message}")]
@@ -160,6 +165,15 @@ define_arche_errors! {
     DiagramPortDangling {
         port: String,
         direction: String,
+    },
+    #[code("E0011")]
+    #[error("idealization `{assumption}` violated: {reason}")]
+    IdealizationViolated {
+        assumption: String,
+        reason: String,
+        lhs_si: f64,
+        rhs_si: f64,
+        margin: f64,
     },
 }
 

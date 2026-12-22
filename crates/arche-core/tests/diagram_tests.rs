@@ -59,10 +59,13 @@ fn incompatible_ports_on_wire() {
         wire cell.n -> pore.flux;
     }";
     let report = verify_source(source);
-    let mismatch = |source_port: &str, reason: &str| ArcheError::DiagramPortMismatch {
-        source_port: source_port.to_owned(),
-        target_port: "pore.flux".to_owned(),
-        reason: reason.to_owned(),
+    let mismatch = |source_port: &str, reason: &str, distance: Option<u16>| {
+        ArcheError::DiagramPortMismatch {
+            source_port: source_port.to_owned(),
+            target_port: "pore.flux".to_owned(),
+            reason: reason.to_owned(),
+            distance,
+        }
     };
     let expected = [
         (
@@ -70,6 +73,7 @@ fn incompatible_ports_on_wire() {
                 "cell.v",
                 "`cell.v` is `Voltage` (dimension L^2 M T^-3 I^-1), \
                  but `pore.flux` is `MolarFlux` (dimension L^-2 T^-1 N)",
+                Some(9),
             ),
             "pore.flux",
         ),
@@ -77,6 +81,7 @@ fn incompatible_ports_on_wire() {
             mismatch(
                 "pore.bias",
                 "`pore.bias` is an input port and cannot be the source of a wire",
+                None,
             ),
             "pore.bias",
         ),

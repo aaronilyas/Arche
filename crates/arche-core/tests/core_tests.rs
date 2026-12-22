@@ -30,6 +30,7 @@ fn dimension_mismatch_rejection() {
             operation: "+".to_owned(),
             expected: METER,
             found: SECOND,
+            distance: 2,
         }
     );
 
@@ -40,6 +41,7 @@ fn dimension_mismatch_rejection() {
             operation: "-".to_owned(),
             expected: METER,
             found: SECOND,
+            distance: 2,
         }
     );
 }
@@ -61,6 +63,7 @@ fn unit_mismatch_json_serialization() {
         parsed["details"]["found"],
         serde_json::json!([0, 0, 1, 0, 0, 0, 0])
     );
+    assert_eq!(parsed["details"]["distance"], 2);
 
     let roundtrip: ArcheError =
         serde_json::from_str(&json).expect("error JSON must deserialize back");
@@ -78,6 +81,7 @@ fn all_error_variants_json_schema() {
             operation: "+".to_owned(),
             expected: METER,
             found: SECOND,
+            distance: 2,
         },
         ArcheError::TraitMissing {
             target: "Scalar".to_owned(),
@@ -86,11 +90,15 @@ fn all_error_variants_json_schema() {
         ArcheError::RegimeViolated {
             regime: "non_relativistic".to_owned(),
             reason: "v >= c".to_owned(),
+            lhs_si: 3.5e8,
+            rhs_si: 3.0e8,
+            margin: 5.0e7 / 3.0e8,
         },
         ArcheError::DiagramPortMismatch {
             source_port: "out_force".to_owned(),
             target_port: "in_temp".to_owned(),
             reason: "incompatible dimensions".to_owned(),
+            distance: Some(5),
         },
         ArcheError::OracleFailed {
             oracle: "sympy".to_owned(),
@@ -111,6 +119,13 @@ fn all_error_variants_json_schema() {
         ArcheError::DiagramPortDangling {
             port: "R1.in".to_owned(),
             direction: "input".to_owned(),
+        },
+        ArcheError::IdealizationViolated {
+            assumption: "c < 10 mol/m^3".to_owned(),
+            reason: "dilute assumption exceeded".to_owned(),
+            lhs_si: 25.0,
+            rhs_si: 10.0,
+            margin: 1.5,
         },
     ];
 

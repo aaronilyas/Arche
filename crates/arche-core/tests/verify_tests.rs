@@ -103,6 +103,7 @@ fn unit_mismatch_in_equation() {
             operation: "=".to_owned(),
             expected: Dimension::new([-3, 0, -1, 0, 0, 1, 0]),
             found: Dimension::new([-2, 0, -1, 0, 0, 1, 0]),
+            distance: 1,
         }
     );
     assert_eq!(diagnostic.error.code(), "E0002");
@@ -199,6 +200,7 @@ fn undecidable_regimes_never_pass() {
             operation: ">".to_owned(),
             expected: MASS,
             found: LENGTH,
+            distance: 2,
         }
     );
 }

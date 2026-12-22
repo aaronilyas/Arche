@@ -118,6 +118,7 @@ pub fn redeclaration(name: &str, expected: Dimension, found: Dimension) -> Arche
         operation: format!("declaration of {name}"),
         expected,
         found,
+        distance: expected.l1_distance(found),
     }
 }
 

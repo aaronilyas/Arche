@@ -15,8 +15,8 @@ fn version() -> &'static str {
 /// Parse and statically check one `.arc` program, given as a `str`.
 ///
 /// Returns the verification report as a dict with the keys `status` ("Verified", "Conditional" or
-/// "Rejected"), `diagnostics`, `obligations` and `conservation`. An invalid program is reported in
-/// `diagnostics`, never raised. The GIL is released while checking.
+/// "Rejected"), `diagnostics`, `metrics`, `obligations` and `conservation`. An invalid program is
+/// reported in `diagnostics`, never raised. The GIL is released while checking.
 #[pyfunction]
 fn verify(py: Python<'_>, source: String) -> PyResult<Bound<'_, PyAny>> {
     let report = py.allow_threads(|| report_json(&source));

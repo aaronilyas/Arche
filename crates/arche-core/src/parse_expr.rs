@@ -1,7 +1,7 @@
 //! Expression and comparison parsing with bounded nesting (`MAX_NESTING`) and size (`MAX_NODES`).
 //! Input: tokens from a `Parser`; outputs: `Parsed<Expr>` and `Parsed<Vec<Constraint>>`.
 
-use crate::ast::{BinaryOp, CmpOp, Constraint, Expr, ExprKind};
+use crate::ast::{BinaryOp, CmpOp, Constraint, ConstraintKind, Expr, ExprKind};
 use crate::cursor::{Parsed, Parser};
 use crate::lexer::TokenKind;
 use crate::span::Span;
@@ -10,18 +10,22 @@ use crate::span::Span;
 const MAX_NODES: usize = 512;
 
 impl Parser<'_> {
-    /// Parses `chain ('&&' chain)*`, flattened into single comparisons in source order.
-    pub fn regime(&mut self) -> Parsed<Vec<Constraint>> {
+    /// Parses `chain ('&&' chain)*` tagged with `kind`, flattened into single comparisons in source order.
+    pub fn constraints(&mut self, kind: ConstraintKind) -> Parsed<Vec<Constraint>> {
         let mut constraints = Vec::new();
-        self.comparison_chain(&mut constraints)?;
+        self.comparison_chain(kind, &mut constraints)?;
         while self.eat(TokenKind::AndAnd) {
-            self.comparison_chain(&mut constraints)?;
+            self.comparison_chain(kind, &mut constraints)?;
         }
         Ok(constraints)
     }
 
     /// Parses `a < b < c` into the constraints `a < b` and `b < c`.
-    fn comparison_chain(&mut self, constraints: &mut Vec<Constraint>) -> Parsed<()> {
+    fn comparison_chain(
+        &mut self,
+        kind: ConstraintKind,
+        constraints: &mut Vec<Constraint>,
+    ) -> Parsed<()> {
         let mut lhs = self.expression()?;
         if self.at(TokenKind::Assign) {
             let message = "expected a comparison, found `=`; use `==` to compare in a regime";
@@ -35,7 +39,13 @@ impl Parser<'_> {
             let rhs = self.expression()?;
             let next_lhs = rhs.clone();
             let span = lhs.span.to(rhs.span);
-            constraints.push(Constraint { lhs, op, rhs, span });
+            constraints.push(Constraint {
+                lhs,
+                op,
+                rhs,
+                kind,
+                span,
+            });
             lhs = next_lhs;
         }
         Ok(())

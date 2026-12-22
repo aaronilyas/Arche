@@ -77,6 +77,7 @@ impl Inference<'_> {
             operation: operation.to_owned(),
             expected,
             found,
+            distance: expected.l1_distance(found),
         };
         self.diagnostics.push(Diagnostic::new(error, span));
     }

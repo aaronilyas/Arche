@@ -1,7 +1,7 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
 //! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (sorted `Diagnostic`s, `OracleObligation`s, `ConservationObligation`s).
 
-use crate::ast::{CmpOp, Constraint, Ident, Item, Program, SystemDecl};
+use crate::ast::{CmpOp, Constraint, ConstraintKind, Ident, Item, Program, SystemDecl};
 use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unresolved, Field};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{check_diagram, ConservationObligation};
@@ -132,10 +132,28 @@ fn check_regimes(
         let responsible = responsible_span(system, &symbols);
         match verdict {
             Verdict::Satisfied | Verdict::Blocked => {}
-            Verdict::Violated { reason } => {
-                let error = ArcheError::RegimeViolated {
-                    regime: constraint.span.slice(source).to_owned(),
-                    reason,
+            Verdict::Violated {
+                reason,
+                lhs_si,
+                rhs_si,
+                margin,
+            } => {
+                let text = constraint.span.slice(source).to_owned();
+                let error = match constraint.kind {
+                    ConstraintKind::Regime => ArcheError::RegimeViolated {
+                        regime: text,
+                        reason,
+                        lhs_si,
+                        rhs_si,
+                        margin,
+                    },
+                    ConstraintKind::Assumption => ArcheError::IdealizationViolated {
+                        assumption: text,
+                        reason,
+                        lhs_si,
+                        rhs_si,
+                        margin,
+                    },
                 };
                 diagnostics.push(Diagnostic::new(error, responsible).with_related(constraint.span));
             }
@@ -204,6 +222,7 @@ fn obligation(
         equations,
         goal: Relation::lower(source, lhs, *op, rhs)?,
         assumptions: assumptions.into_iter().collect::<Result<_, _>>()?,
+        kind: constraint.kind,
         span: system.name.span,
         regime_span: constraint.span,
     })

@@ -1,27 +1,32 @@
-//! Located diagnostics: an `ArcheError` paired with the source `Span` it applies to.
+//! Located diagnostics: an `ArcheError` paired with its source `Span` and quantitative `severity`.
 //! Inputs: `ArcheError`, `Span`; outputs: `Diagnostic` (serializable, displayable as `line:col: code: message`).
 
 use crate::error::ArcheError;
+use crate::metrics::error_severity;
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// A structured error at a source location. The error code is `error.code()`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostic {
     pub error: ArcheError,
     pub span: Span,
     /// Secondary location, e.g. the regime clause a parameter violates or a first definition.
     pub related: Option<Span>,
+    /// Quantitative severity magnitude derived from `error` (finite and strictly positive).
+    pub severity: f64,
 }
 
 impl Diagnostic {
-    /// Creates a diagnostic with no secondary location.
-    pub const fn new(error: ArcheError, span: Span) -> Self {
+    /// Creates a diagnostic with no secondary location and computed quantitative severity.
+    pub fn new(error: ArcheError, span: Span) -> Self {
+        let severity = error_severity(&error);
         Self {
             error,
             span,
             related: None,
+            severity,
         }
     }
 

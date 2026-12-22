@@ -1,7 +1,7 @@
 //! Validity envelopes: a field's regime constraints, judged against a scope of parameter bindings.
 //! Inputs: `&ValidityEnvelope`, `&Scope`, `&str` source; outputs: `Verdict` per `Constraint`, `OracleObligation`.
 
-use crate::ast::{CmpOp, Constraint};
+use crate::ast::{CmpOp, Constraint, ConstraintKind};
 use crate::diagnostic::Diagnostic;
 use crate::eval::{Evaluation, Halt, Number};
 use crate::infer::Inference;
@@ -22,9 +22,12 @@ pub struct ValidityEnvelope {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     Satisfied,
-    /// Statically false; `reason` states the SI values of both sides.
+    /// Statically false; includes SI operand values and normalized violation magnitude `margin`.
     Violated {
         reason: String,
+        lhs_si: f64,
+        rhs_si: f64,
+        margin: f64,
     },
     /// Depends on symbolic or undeclared quantities, in order of first occurrence.
     Undecided {
@@ -56,6 +59,9 @@ pub struct OracleObligation {
     pub goal: Relation,
     /// `equations` in machine form, in the same order.
     pub assumptions: Vec<Relation>,
+    /// Whether this obligation comes from a hard `regime:` law or an `assume:` idealization.
+    #[serde(default)]
+    pub kind: ConstraintKind,
     /// The system's name.
     pub span: Span,
     pub regime_span: Span,
@@ -112,11 +118,15 @@ fn evaluate_constraint(source: &str, scope: &Scope, constraint: &Constraint) -> 
         value: number.value,
         dimension: dimension.unwrap_or_default(),
     };
-    let equal = if left.approx_eq(right) {
+    let approx_equal = left.approx_eq(right);
+    let equal = if approx_equal {
         " (equal within tolerance)"
     } else {
         ""
     };
+    let lhs_si = left.value;
+    let rhs_si = right.value;
+    let margin = violation_margin(lhs_si, rhs_si, approx_equal);
     Verdict::Violated {
         reason: format!(
             "in SI units, `{}` is {} and `{}` is {}{equal}, so `{}` does not hold",
@@ -126,6 +136,24 @@ fn evaluate_constraint(source: &str, scope: &Scope, constraint: &Constraint) -> 
             quantity(right),
             symbol(*op),
         ),
+        lhs_si,
+        rhs_si,
+        margin,
+    }
+}
+
+/// Dimensionless normalized violation magnitude `|lhs - rhs| / max(|rhs|, 1e-12)`, finite and `>= 0`.
+pub fn violation_margin(lhs_si: f64, rhs_si: f64, approx_equal: bool) -> f64 {
+    if approx_equal {
+        return 0.0;
+    }
+    let diff = (lhs_si - rhs_si).abs();
+    let denom = rhs_si.abs().max(1e-12);
+    let ratio = diff / denom;
+    if ratio.is_finite() {
+        ratio.max(0.0)
+    } else {
+        f64::MAX
     }
 }
 

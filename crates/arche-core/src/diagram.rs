@@ -143,7 +143,13 @@ fn check_wire(source: &str, wire: &WireDecl, graph: &Graph<'_>, diagnostics: &mu
                 conflict.describe(source),
                 target.describe(source)
             );
-            let error = mismatch(Some(conflict.reference), Some(target.reference), reason);
+            let distance = Some(conflict.dimension.l1_distance(target.dimension));
+            let error = mismatch(
+                Some(conflict.reference),
+                Some(target.reference),
+                reason,
+                distance,
+            );
             let diagnostic = Diagnostic::new(error, target.reference.span);
             diagnostics.push(diagnostic.with_related(target.port.span));
         }
@@ -218,20 +224,28 @@ fn misdirected(wire: &WireDecl, reference: &PortRef, expected: PortDirection) ->
             Some(reference),
             wire.targets.first(),
             format!("`{port}` is an input port and cannot be the source of a wire"),
+            None,
         ),
         PortDirection::Input => mismatch(
             wire.sources.first(),
             Some(reference),
             format!("`{port}` is an output port and cannot be the target of a wire"),
+            None,
         ),
     }
 }
 
-fn mismatch(source: Option<&PortRef>, target: Option<&PortRef>, reason: String) -> ArcheError {
+fn mismatch(
+    source: Option<&PortRef>,
+    target: Option<&PortRef>,
+    reason: String,
+    distance: Option<u16>,
+) -> ArcheError {
     ArcheError::DiagramPortMismatch {
         source_port: source.map(written).unwrap_or_default(),
         target_port: target.map(written).unwrap_or_default(),
         reason,
+        distance,
     }
 }
 

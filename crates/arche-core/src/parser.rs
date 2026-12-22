@@ -1,7 +1,9 @@
 //! Recursive-descent parser for `.arc` items and clauses, with recovery at clause and item level.
 //! Input: `&str` source; output: `ParseOutcome` (`Program` of everything that parsed, plus `Vec<Diagnostic>`).
 
-use crate::ast::{DiagramDecl, FieldDecl, Ident, Item, Program, SystemDecl, TraitDecl};
+use crate::ast::{
+    ConstraintKind, DiagramDecl, FieldDecl, Ident, Item, Program, SystemDecl, TraitDecl,
+};
 use crate::cursor::{Parsed, Parser, Reported};
 use crate::diagnostic::Diagnostic;
 use crate::lexer::TokenKind;
@@ -73,8 +75,12 @@ impl Parser<'_> {
         let mut regimes = Vec::new();
         self.body(start, Body::Quantities, |p| {
             if p.clause_keyword("regime")? {
-                let mut constraints = p.regime()?;
+                let mut constraints = p.constraints(ConstraintKind::Regime)?;
                 p.end_clause(Body::Quantities, "`&&` or `;` after regime")?;
+                regimes.append(&mut constraints);
+            } else if p.clause_keyword("assume")? {
+                let mut constraints = p.constraints(ConstraintKind::Assumption)?;
+                p.end_clause(Body::Quantities, "`&&` or `;` after assume")?;
                 regimes.append(&mut constraints);
             } else {
                 quantities.push(p.quantity()?);
@@ -247,7 +253,8 @@ impl Parser<'_> {
             Body::System => self.at_keyword_label(SYSTEM_CLAUSES),
             Body::Diagram => self.at_diagram_clause(),
             Body::Quantities => {
-                self.at_keyword_label(&["regime"]) || (self.at_label() && self.at_line_start())
+                self.at_keyword_label(&["regime", "assume"])
+                    || (self.at_label() && self.at_line_start())
             }
         }
     }
