@@ -7,6 +7,7 @@ name = "arche"
 dynamic = ["version"]
 description = "Arche hybrid Rust/Python dimensional analysis engine"
 requires-python = ">=3.10"
+dependencies = ["sympy>=1.13"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "maturin>=1.7,<2.0"]

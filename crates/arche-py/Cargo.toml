@@ -13,3 +13,4 @@ doctest = false
 [dependencies]
 arche-core = { path = "../arche-core" }
 pyo3 = { workspace = true }
+serde_json = { workspace = true }

@@ -167,6 +167,15 @@ fn symbolic_regime_emits_obligation() {
     assert_eq!(obligation.bindings["shape"].value, 2.0);
     assert_eq!(obligation.equations[0], "length_scale = shape * R");
     assert_eq!(obligation.equations.len(), 3);
+
+    // Oracles get the same relations without units or syntax to parse.
+    assert_eq!(obligation.assumptions.len(), 3);
+    let json = serde_json::json!({
+        "lhs": [{"Quantity": "length_scale"}],
+        "op": "Gt",
+        "rhs": [{"Number": 1e-8}, {"Number": 1.0}, "Mul"],
+    });
+    assert_eq!(serde_json::to_value(&obligation.goal).unwrap(), json);
 }
 
 #[test]

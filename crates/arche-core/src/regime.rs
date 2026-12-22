@@ -6,6 +6,7 @@ use crate::diagnostic::Diagnostic;
 use crate::eval::{Evaluation, Halt, Number};
 use crate::infer::Inference;
 use crate::quantity::Quantity;
+use crate::relation::Relation;
 use crate::scope::Scope;
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,10 @@ pub struct OracleObligation {
     pub bindings: BTreeMap<String, Quantity>,
     /// Definitions of the system's symbolic parameters (`L = 2 * R`), then its equations, as source text.
     pub equations: Vec<String>,
+    /// `regime` in machine form.
+    pub goal: Relation,
+    /// `equations` in machine form, in the same order.
+    pub assumptions: Vec<Relation>,
     /// The system's name.
     pub span: Span,
     pub regime_span: Span,

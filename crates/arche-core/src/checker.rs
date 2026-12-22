@@ -1,7 +1,7 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
 //! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (sorted `Diagnostic`s, `OracleObligation`s, `ConservationObligation`s).
 
-use crate::ast::{Constraint, Ident, Item, Program, SystemDecl};
+use crate::ast::{CmpOp, Constraint, Ident, Item, Program, SystemDecl};
 use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unresolved, Field};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{check_diagram, ConservationObligation};
@@ -9,6 +9,7 @@ use crate::error::ArcheError;
 use crate::infer::Inference;
 use crate::params::bind_params;
 use crate::regime::{OracleObligation, Verdict};
+use crate::relation::Relation;
 use crate::scope::{collect_symbols, Binding, Scope};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
@@ -150,8 +151,11 @@ fn check_regimes(
                 diagnostics.extend(caused_here);
             }
             Verdict::Undecided { unknowns } if resolved => {
-                let obligation = obligation(source, system, scope, constraint, unknowns);
-                outcome.obligations.push(obligation);
+                match obligation(source, system, scope, constraint, unknowns) {
+                    Ok(obligation) => outcome.obligations.push(obligation),
+                    // Errors in units, which inference has reported too; repeated ones are dropped.
+                    Err(errors) => diagnostics.extend(errors),
+                }
             }
             Verdict::Undecided { .. } => {}
         }
@@ -177,25 +181,32 @@ fn obligation(
     scope: &Scope,
     constraint: &Constraint,
     unknowns: Vec<String>,
-) -> OracleObligation {
+) -> Result<OracleObligation, Vec<Diagnostic>> {
     // A valued parameter that is not statically known relates symbolic quantities, like an equation.
     let definitions = system.params.iter().filter_map(|param| {
         let (name, value) = (&param.name.name, param.value.as_ref()?);
         let symbolic = scope.symbols.get(name)?.binding == Binding::Symbolic;
-        symbolic.then(|| format!("{name} = {}", value.span.slice(source)))
+        let text = || format!("{name} = {}", value.span.slice(source));
+        symbolic.then(|| (text(), Relation::define(source, name, value)))
     });
-    let equations = system.equations.iter();
-    let equations = equations.map(|e| e.span.slice(source).to_owned());
-    OracleObligation {
+    let equations = system.equations.iter().map(|e| {
+        let relation = Relation::lower(source, &e.lhs, CmpOp::Eq, &e.rhs);
+        (e.span.slice(source).to_owned(), relation)
+    });
+    let (equations, assumptions): (Vec<_>, Vec<_>) = definitions.chain(equations).unzip();
+    let Constraint { lhs, op, rhs, .. } = constraint;
+    Ok(OracleObligation {
         system: system.name.name.clone(),
         field: system.field.name.clone(),
         regime: constraint.span.slice(source).to_owned(),
         unknowns,
         bindings: scope.known(),
-        equations: definitions.chain(equations).collect(),
+        equations,
+        goal: Relation::lower(source, lhs, *op, rhs)?,
+        assumptions: assumptions.into_iter().collect::<Result<_, _>>()?,
         span: system.name.span,
         regime_span: constraint.span,
-    }
+    })
 }
 
 fn trait_name(item: &Item) -> Option<&Ident> {
