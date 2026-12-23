@@ -160,6 +160,25 @@ def test_error_gated_code_tokens_threshold_and_span_focus() -> None:
     assert delta[tokens.index("field")].item() == 0.0
     assert delta[tokens.index("t;")].item() > 0.0
 
+    # Unicode `µm` source: byte->char conversion focuses gradient strictly on `t`, NOT shifted onto `;`.
+    uni_src = "field F { L: m; x: m; t: s; } system S : F { params: L = 100 µm, x = 2 m, t = 1 s; eq: x = t; }"
+    uni_offsets = [(m.start(), m.end()) for m in re.finditer(r"[A-Za-z_]\w*|\d+|\S", uni_src)]
+    uni_texts = [uni_src[s:e] for s, e in uni_offsets]
+    uni_model = TokenLogitTable(max_tokens=len(uni_offsets), vocab_size=vocab)
+    uni_trainer = ErrorGatedTrainer(uni_model, torch.optim.SGD(uni_model.parameters(), lr=0.5), threshold=0.1)
+    before_uni = uni_model.table.detach().clone()
+    rec_uni = uni_trainer.step_code_tokens(
+        uni_model(len(uni_offsets)),
+        torch.arange(len(uni_offsets)) % vocab,
+        uni_src,
+        uni_offsets,
+        baseline_loss_weight=0.0,
+    )
+    assert rec_uni.triggered
+    uni_delta = (uni_model.table.detach() - before_uni).abs().sum(dim=-1)
+    t_idx = len(uni_texts) - 1 - uni_texts[::-1].index("t")
+    assert uni_delta[t_idx].item() > 0.0 and uni_delta[t_idx + 1].item() == 0.0
+
 
 def test_end_to_end_next_state_training_and_scale_generalization() -> None:
     start_time = time.perf_counter()

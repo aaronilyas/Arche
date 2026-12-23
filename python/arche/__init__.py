@@ -20,6 +20,7 @@ from arche.oracles.sympy_oracle import Certificate
 from arche.scoring import (
     ErrorSignal,
     SpanPenalty,
+    byte_spans_to_char_spans,
     project_spans_to_tokens,
     score_verification,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "Transition",
     "UpdateRecord",
     "__version__",
+    "byte_spans_to_char_spans",
     "certify",
     "certify_batch",
     "compile_system",

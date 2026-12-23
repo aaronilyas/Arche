@@ -9,7 +9,14 @@ import re
 import pytest
 
 import arche
-from arche import Certificate, ErrorSignal, SpanPenalty, project_spans_to_tokens, score_verification
+from arche import (
+    Certificate,
+    ErrorSignal,
+    SpanPenalty,
+    byte_spans_to_char_spans,
+    project_spans_to_tokens,
+    score_verification,
+)
 
 
 def _whitespace_token_offsets(source: str) -> list[tuple[int, int]]:
@@ -146,3 +153,56 @@ def test_span_penalties_and_token_credit_projection() -> None:
     assert math.isclose(sum(eof_weights), 1.0)
     assert eof_weights[-2] == 1.0
     assert project_spans_to_tokens(signal.span_penalties, []) == []
+
+
+def test_utf8_byte_spans_and_whitespace_span_projection() -> None:
+    # Multi-byte `µ` shifts UTF-8 byte offsets by +1 relative to Python char offsets.
+    src = "field F { L: m; x: m; t: s; } system S : F { params: L = 100 µm, x = 2 m, t = 1 s; eq: x = t; }"
+    signal = score_verification(arche.verify(src))
+    assert len(signal.span_penalties) == 1
+
+    char_spans = byte_spans_to_char_spans(src, signal.span_penalties)
+    assert src[char_spans[0].start_offset : char_spans[0].end_offset] == "t"
+
+    # Fine-grained tokens separating `t` and `;`: credit lands on `t`, NOT shifted onto `;`.
+    fine_tokens = [(m.start(), m.end()) for m in re.finditer(r"[A-Za-z_]\w*|\d+|\S", src)]
+    fine_texts = [src[s:e] for s, e in fine_tokens]
+    weights = project_spans_to_tokens(signal.span_penalties, fine_tokens, source=src)
+    assert math.isclose(sum(weights), 1.0, rel_tol=1e-9)
+    t_idx = len(fine_texts) - 1 - fine_texts[::-1].index("t")
+    assert weights[t_idx] == pytest.approx(1.0)
+    assert weights[t_idx + 1] == 0.0  # `;` gets zero weight
+
+    # Whitespace-tokenized projection lands on `t;` and sums to 1.0.
+    ws_tokens = _whitespace_token_offsets(src)
+    ws_texts = [src[s:e] for s, e in ws_tokens]
+    ws_weights = project_spans_to_tokens(signal.span_penalties, ws_tokens, source=src)
+    assert math.isclose(sum(ws_weights), 1.0, rel_tol=1e-9)
+    assert ws_weights[ws_texts.index("t;")] == pytest.approx(1.0)
+
+    # Non-empty span falling strictly in whitespace between tokens snaps rather than dropping weight.
+    gap_tokens = [(0, 5), (10, 15)]
+    gap_penalty = (SpanPenalty(6, 9, 1.0, "E0001", "SyntaxError", "syntax", 1.0),)
+    gap_weights = project_spans_to_tokens(gap_penalty, gap_tokens)
+    assert math.isclose(sum(gap_weights), 1.0, rel_tol=1e-9)
+
+
+def test_require_consistency_and_metrics_fallback() -> None:
+    contradictory = "field F { x: m; } system S : F { params: x: m; eq: x = 1 m; eq: x = 2 m; }"
+    report = arche.verify(contradictory)
+
+    # Default keeps backwards-compatible behavior; `require_consistency=True` blocks uncertified reward=1.0.
+    relaxed = score_verification(report)
+    strict = score_verification(report, require_consistency=True)
+    assert relaxed.reward == 1.0
+    assert strict.breakdown["oracle"] > 0.0
+    assert strict.reward < 0.65 and strict.total_error > 0.0 and strict.should_update
+
+    # Parameter-only systems without equations are not penalized by `require_consistency=True`.
+    no_eq = arche.verify("field F { L: m; } system S : F { params: L = 1 m; }")
+    assert score_verification(no_eq, require_consistency=True).reward == 1.0
+
+    # Summary report with stripped diagnostics still preserves `metrics` severity.
+    summary_report = {"status": "Rejected", "diagnostics": [], "metrics": {"regime": {"count": 1, "severity": 1.5}}}
+    sig_metrics = score_verification(summary_report)
+    assert sig_metrics.breakdown["regime"] > 0.0 and sig_metrics.reward < 0.25

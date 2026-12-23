@@ -16,7 +16,7 @@ from torch import Tensor, nn
 from arche._native import verify
 from arche.env.state_env import NextStateEnv
 from arche.oracles.sympy_oracle import Certificate
-from arche.scoring import project_spans_to_tokens, score_verification
+from arche.scoring import ErrorSignal, project_spans_to_tokens, score_verification
 from arche.trainer.replay import ReplayBuffer, Transition
 
 __all__ = ["UpdateRecord", "ErrorGatedTrainer"]
@@ -52,6 +52,7 @@ class ErrorGatedTrainer:
         scale_by_error: bool = True,
         replay_buffer: ReplayBuffer | None = None,
         replay_batch_size: int = 4,
+        prioritized_replay: bool = False,
         state_encoder: StateEncoder | None = None,
         prediction_decoder: PredictionDecoder | None = None,
     ) -> None:
@@ -72,6 +73,7 @@ class ErrorGatedTrainer:
         self.scale_by_error = bool(scale_by_error)
         self.replay_buffer = replay_buffer if replay_buffer is not None else ReplayBuffer()
         self.replay_batch_size = int(replay_batch_size)
+        self.prioritized_replay = bool(prioritized_replay)
         self.state_encoder = state_encoder
         self.prediction_decoder = prediction_decoder
         self._step = 0
@@ -85,23 +87,29 @@ class ErrorGatedTrainer:
         dt: float | None = None,
     ) -> UpdateRecord:
         """Predicts next physical state, checks Arche consequences, and updates immediately if error >= threshold."""
-        state_map = {k: float(v) for k, v in (env.state if state is None else state).items()}
-        controls_map = {**env.controls, **({k: float(v) for k, v in controls.items()} if controls else {})}
-        step_dt = env.dt if dt is None else float(dt)
+        stateless = state is not None
+        state_map = {k: float(v) for k, v in (state if stateless else env.state).items()}
+        base_controls = env.base_controls if stateless else env.controls
+        controls_map = {**base_controls, **({k: float(v) for k, v in controls.items()} if controls else {})}
+        step_dt = (env.base_dt if stateless else env.dt) if dt is None else float(dt)
 
         pred_tensors = self._predict(env, state_map, controls_map, step_dt)
         pred_floats = {k: float(v.detach().item()) for k, v in pred_tensors.items()}
-        result = env.step(pred_floats, controls=controls_map, dt=step_dt, state=state_map)
+        result = env.step(
+            pred_floats, controls=controls_map, dt=step_dt, state=state_map if stateless else None
+        )
 
         replay_samples = (
-            self.replay_buffer.sample(self.replay_batch_size, env_id=env.system.name)
+            self.replay_buffer.sample(
+                self.replay_batch_size, prioritized=self.prioritized_replay, env_id=env.env_id
+            )
             if self.replay_ratio > 0.0 and len(self.replay_buffer) > 0
             else []
         )
         if all(math.isfinite(v) for v in result.ground_truth.next_state.values()):
             self.replay_buffer.add(
                 state_map, controls_map, step_dt, result.ground_truth.next_state,
-                result.error_magnitude, env_id=env.system.name,
+                result.error_magnitude, env_id=env.env_id,
             )
 
         self._step += 1
@@ -118,6 +126,15 @@ class ErrorGatedTrainer:
             self._step, error_mag, True, float(scaled_loss.detach().item()), grad_norm, update_scale, result.consequences
         )
 
+    @staticmethod
+    def compute_rl_advantage(signal: ErrorSignal, *, baseline: float | None = None) -> float:
+        """Signed policy-gradient advantage: `reward - baseline` when given, else `-total_error` on updates."""
+        if baseline is not None:
+            if not math.isfinite(baseline):
+                raise ValueError(f"baseline must be finite, got {baseline}")
+            return float(signal.reward - baseline)
+        return -float(signal.total_error) if signal.should_update else float(max(0.0, signal.reward))
+
     def step_code_tokens(
         self,
         logits: Tensor,
@@ -131,7 +148,10 @@ class ErrorGatedTrainer:
         consistency_certificates: Sequence[Certificate] = (),
         baseline_loss_weight: float = 0.1,
     ) -> UpdateRecord:
-        """Scores `.arc` source and applies span-weighted token cross-entropy GD when `total_error >= threshold`."""
+        """Applies span-weighted supervised cross-entropy GD on aligned `(logits, target_ids, token_offsets)`.
+
+        `logits`, `target_ids`, and `token_offsets` must align to the candidate sequence; for on-policy RL
+        without ground-truth `target_ids`, pair `compute_rl_advantage(signal)` with token log-probabilities."""
         if not (0.0 <= baseline_loss_weight <= 1.0):
             raise ValueError(f"baseline_loss_weight must lie in [0, 1], got {baseline_loss_weight}")
 
@@ -150,7 +170,7 @@ class ErrorGatedTrainer:
 
         flat_logits, flat_targets = _flatten_token_tensors(logits, target_ids, len(token_offsets))
         per_token_ce = F.cross_entropy(flat_logits, flat_targets, reduction="none")
-        span_weights = project_spans_to_tokens(signal.span_penalties, token_offsets)
+        span_weights = project_spans_to_tokens(signal.span_penalties, token_offsets, source=source)
         token_weights = _build_token_weights(span_weights, baseline_loss_weight, flat_logits.dtype, flat_logits.device)
 
         update_scale = signal.update_scale if self.scale_by_error else 1.0

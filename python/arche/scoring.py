@@ -9,13 +9,19 @@ from dataclasses import dataclass
 from typing import Any
 
 from arche.oracles.sympy_oracle import Certificate
-from arche.scoring_spans import SpanPenalty, extract_offsets, project_spans_to_tokens
+from arche.scoring_spans import (
+    SpanPenalty,
+    byte_spans_to_char_spans,
+    extract_offsets,
+    project_spans_to_tokens,
+)
 
 __all__ = [
     "CATEGORIES",
     "DEFAULT_WEIGHTS",
     "ErrorSignal",
     "SpanPenalty",
+    "byte_spans_to_char_spans",
     "project_spans_to_tokens",
     "score_verification",
 ]
@@ -40,6 +46,9 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "conservation": 0.40,
 }
 
+# Complete mapping of Arche compiler error codes E0001-E0014 to tiered scoring categories:
+# E0001 syntax; E0002/E0003/E0007/E0008/E0009/E0012/E0013/E0014 static-typing/units tier;
+# E0004 regime; E0005/E0010 diagram; E0006 oracle; E0011 idealization.
 _CATEGORY_BY_CODE_OR_KIND: dict[str, str] = {
     "E0001": "syntax",
     "SyntaxError": "syntax",
@@ -70,6 +79,16 @@ _CATEGORY_BY_CODE_OR_KIND: dict[str, str] = {
     "E0014": "units",
     "RuntimeFailed": "units",
 }
+
+_METRICS_CATEGORY_MAP: tuple[tuple[str, str], ...] = (
+    ("syntax", "syntax"),
+    ("dimension", "units"),
+    ("name", "units"),
+    ("expression", "units"),
+    ("diagram", "diagram"),
+    ("regime", "regime"),
+    ("idealization", "idealization"),
+)
 
 
 @dataclass(frozen=True)
@@ -105,19 +124,37 @@ def _resolve_weights(weights: Mapping[str, float] | None) -> dict[str, float]:
 
 def _diagnostic_severity(diagnostic: Mapping[str, Any]) -> float:
     raw = diagnostic.get("severity")
-    if isinstance(raw, (int, float)) and math.isfinite(raw) and raw > 0.0:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and raw > 0.0:
         return float(raw)
     error = diagnostic.get("error", {})
     details = error.get("details", {}) if isinstance(error, Mapping) else {}
     if isinstance(details, Mapping):
         distance = details.get("distance")
-        if isinstance(distance, (int, float)) and math.isfinite(distance) and distance >= 0:
+        if isinstance(distance, (int, float)) and not isinstance(distance, bool) and math.isfinite(distance) and distance >= 0:
             return 1.0 + math.log1p(float(distance))
         margin = details.get("margin")
-        if isinstance(margin, (int, float)) and math.isfinite(margin) and margin >= 0:
+        if isinstance(margin, (int, float)) and not isinstance(margin, bool) and math.isfinite(margin) and margin >= 0:
             scale = 0.5 if error.get("kind") == "IdealizationViolated" else 1.0
             return scale * (1.0 + math.log1p(float(margin)))
     return 1.0
+
+
+def _has_equations(sys_eq: Mapping[str, Any]) -> bool:
+    if "equations" not in sys_eq and "relations" not in sys_eq:
+        return True
+    return bool(sys_eq.get("equations") or sys_eq.get("relations"))
+
+
+def _apply_metrics_fallback(
+    metrics: Any, breakdown: dict[str, float], resolved_weights: Mapping[str, float]
+) -> None:
+    if not isinstance(metrics, Mapping):
+        return
+    for metric_key, category in _METRICS_CATEGORY_MAP:
+        entry = metrics.get(metric_key)
+        sev = entry.get("severity") if isinstance(entry, Mapping) else None
+        if isinstance(sev, (int, float)) and not isinstance(sev, bool) and math.isfinite(sev) and sev > 0.0:
+            breakdown[category] += resolved_weights[category] * float(sev)
 
 
 def _certificate_severity(certificate: Certificate | None, *, pending: float, scale: float = 1.0) -> float:
@@ -159,6 +196,7 @@ def score_verification(
     *,
     conservation_certificates: Sequence[Certificate] = (),
     consistency_certificates: Sequence[Certificate] = (),
+    require_consistency: bool = False,
     threshold: float = 0.1,
     weights: Mapping[str, float] | None = None,
 ) -> ErrorSignal:
@@ -176,7 +214,8 @@ def score_verification(
         if offsets is not None and weighted > 0.0:
             raw_spans.append((offsets[0], offsets[1], weighted, code, kind, category, severity))
 
-    for diag in report.get("diagnostics", ()):
+    diagnostics = tuple(report.get("diagnostics", ()))
+    for diag in diagnostics:
         error = diag.get("error", {})
         code, kind = str(error.get("code", "")), str(error.get("kind", ""))
         category = _CATEGORY_BY_CODE_OR_KIND.get(code) or _CATEGORY_BY_CODE_OR_KIND.get(kind) or "units"
@@ -184,6 +223,8 @@ def score_verification(
         weighted = resolved_weights[category] * severity
         breakdown[category] += weighted
         add_span(diag.get("span"), weighted, code, kind, category, severity)
+    if not diagnostics:
+        _apply_metrics_fallback(report.get("metrics"), breakdown, resolved_weights)
 
     obligations = tuple(report.get("obligations", ()))
     for idx, obligation in enumerate(obligations):
@@ -201,13 +242,16 @@ def score_verification(
             breakdown["oracle"] += resolved_weights["oracle"] * severity
 
     sys_eqs = tuple(report.get("system_equations", ()))
+    consistency_pending = 0.25 if require_consistency else 0.0
     for idx, sys_eq in enumerate(sys_eqs):
         cert = consistency_certificates[idx] if idx < len(consistency_certificates) else None
-        severity = _certificate_severity(cert, pending=0.0)
+        pending = consistency_pending if _has_equations(sys_eq) else 0.0
+        severity = _certificate_severity(cert, pending=pending)
         if severity > 0.0:
             weighted = resolved_weights["oracle"] * severity
             breakdown["oracle"] += weighted
-            add_span(sys_eq.get("span"), weighted, "E0006", "EquationInconsistent", "oracle", severity)
+            kind = "ConsistencyPending" if cert is None else "EquationInconsistent"
+            add_span(sys_eq.get("span"), weighted, "E0006", kind, "oracle", severity)
     for extra in consistency_certificates[len(sys_eqs) :]:
         severity = _certificate_severity(extra, pending=0.0)
         if severity > 0.0:
