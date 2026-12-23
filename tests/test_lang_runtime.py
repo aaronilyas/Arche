@@ -86,4 +86,7 @@ def test_run_steps_in_time_and_reports_errors() -> None:
     assert kinds(dt=[1, 2]) == ["TypeMismatch"]
     assert kinds(dt={"value": 1, "unit": "furlong"}) == ["RuntimeFailed"]
     assert kinds(steps=1e12) == ["RuntimeFailed"]
+    assert kinds(steps=float("nan")) == ["RuntimeFailed"]
+    assert kinds(steps=float("inf")) == ["RuntimeFailed"]
+    assert kinds(steps=object()) == ["RuntimeFailed"]
     assert arche.run("import core::nothing;", "f")["diagnostics"][0]["error"]["kind"] == "ImportFailed"

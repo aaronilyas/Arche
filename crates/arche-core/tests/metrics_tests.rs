@@ -90,7 +90,7 @@ fn idealization_clauses_distinguished_from_hard_regimes() {
     };
     assert_eq!(assumption, "c < 10 mol/m^3");
     assert_eq!((*lhs_si, *rhs_si), (25.0, 10.0));
-    assert!((*margin - 1.5).abs() < 1e-9);
+    assert!((*margin - 0.6).abs() < 1e-9);
     assert_eq!(report.metrics.idealization.count, 1);
     assert_eq!(report.metrics.regime.count, 0);
 
@@ -146,4 +146,26 @@ fn error_metrics_aggregate_and_roundtrip_json() {
         report.metrics.idealization.count
     );
     assert!((decoded.metrics.total_severity - report.metrics.total_severity).abs() < 1e-12);
+}
+
+#[test]
+fn violation_margin_is_symmetric_and_scale_aware() {
+    let left = verify_source(
+        "field F { L: m; regime: L > 0 m; } system S : F { params: L = -5 m; }",
+    );
+    let right = verify_source(
+        "field F { L: m; regime: 0 m < L; } system S : F { params: L = -5 m; }",
+    );
+    let margin = |r: &VerificationReport| match r.diagnostics[0].error {
+        ArcheError::RegimeViolated { margin, .. } => margin,
+        ref other => panic!("expected RegimeViolated, got {other:?}"),
+    };
+    assert_eq!(margin(&left), margin(&right));
+    assert!((margin(&left) - 1.0).abs() < 1e-12);
+
+    // Micro/eV-scale violations must retain their true relative magnitude.
+    let ev = verify_source(
+        "field Q { E: J; regime: E < 1 eV; } system S : Q { params: E = 2 eV; }",
+    );
+    assert!((margin(&ev) - 0.5).abs() < 1e-9);
 }

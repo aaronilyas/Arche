@@ -127,6 +127,19 @@ fn all_error_variants_json_schema() {
             rhs_si: 10.0,
             margin: 1.5,
         },
+        ArcheError::ImportFailed {
+            module: "physics::missing".to_owned(),
+            reason: "file not found".to_owned(),
+        },
+        ArcheError::TypeMismatch {
+            operation: "+".to_owned(),
+            expected: "scalar".to_owned(),
+            found: "vec3<L>".to_owned(),
+        },
+        ArcheError::RuntimeFailed {
+            expression: "d / t".to_owned(),
+            reason: "division by zero".to_owned(),
+        },
     ];
 
     for err in variants {

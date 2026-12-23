@@ -206,3 +206,52 @@ fn undecidable_regimes_never_pass() {
         }
     );
 }
+
+#[test]
+fn cancellation_superluminal_and_standalone_field_soundness() {
+    // Stale cancellation magnitude must not swallow subsequent terms.
+    let cancel = "field F { x: m; regime: (1e13 m - 1e13 m) + 5 m == 0 m; }
+                  system S : F { params: x = 1 m; }";
+    assert_eq!(only_error(&verify_source(cancel)).error.code(), "E0004");
+
+    // A 0.2 mm/s superluminal violation must not pass `<=`.
+    let superluminal = "field Rel { v: m/s; regime: v <= 299792458 m/s; }
+                        system Ship : Rel { params: v = 299792458.0002 m/s; }";
+    assert_eq!(
+        only_error(&verify_source(superluminal)).error.code(),
+        "E0004"
+    );
+
+    // Unit-conversion equality still holds at the boundary.
+    let boundary_eq = "field F { L: m; regime: L == 1e-8 m; }
+                       system S : F { params: L = 10 nm; }";
+    assert_eq!(verify_source(boundary_eq).status, Status::Verified);
+
+    // Standalone fields surface concrete Violated and Undefined regimes without duplicating on systems.
+    let impossible = "field Impossible { regime: 1 m > 2 m; }";
+    assert_eq!(only_error(&verify_source(impossible)).error.code(), "E0004");
+    let with_system = format!("{impossible}\nsystem S : Impossible {{}}");
+    assert_eq!(
+        only_error(&verify_source(&with_system)).error.code(),
+        "E0004"
+    );
+    let div_zero = "field DivZero { regime: 1 / 0 > 0; }\nsystem S : DivZero {}";
+    assert_eq!(only_error(&verify_source(div_zero)).error.code(), "E0009");
+}
+
+#[test]
+fn bare_zero_wildcard_clamped_in_multiplicative_ops() {
+    let cases = [
+        "field F {} system S : F { eq: (0 + 0) * 1 kg = 1 m; }",
+        "field F {} system S : F { eq: abs(0) * 1 kg = 1 m; }",
+        "field F { v: vec3<m>; } system S : F { eq: dot([0, 0, 0], v) + 1 kg = 2 kg; }",
+        "field F { v: vec3<m>; w: vec3<N>; } system S : F { eq: cross([0, 0, 0], v) + w = w; }",
+    ];
+    for source in cases {
+        assert_eq!(
+            only_error(&verify_source(source)).error.code(),
+            "E0002",
+            "{source}"
+        );
+    }
+}

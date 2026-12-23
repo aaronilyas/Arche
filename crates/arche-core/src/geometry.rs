@@ -52,13 +52,13 @@ impl Geometry {
     }
 
     /// The geometry of the whole body of a function with the given parameter and return types.
-    pub fn of_function(decl: &FnDecl) -> Self {
+    pub fn of_function(decl: &FnDecl, functions: &Functions) -> Self {
         let signature = decl.params.iter().map(|param| &param.ty);
         let mut space = signature.chain([&decl.returns]).any(is_tensor_annotation);
-        let (scope, functions) = (Scope::default(), Functions::new());
+        let scope = Scope::default();
         let mut found = false;
         decl.body.walk(
-            &mut |e| found |= is_spatial(e, &scope, &functions),
+            &mut |e| found |= is_spatial(e, &scope, functions),
             &mut |ty| space |= is_tensor_annotation(ty),
         );
         Self::of(space || found)

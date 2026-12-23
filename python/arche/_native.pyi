@@ -79,12 +79,19 @@ class SystemEquationsDict(TypedDict):
     definitions: list[ParamDefinitionDict]
     span: SpanDict
 
+class DiagramWireDict(TypedDict):
+    diagram: str
+    sources: list[str]
+    targets: list[str]
+    span: SpanDict
+
 class VerificationReportDict(TypedDict):
     status: Literal["Verified", "Conditional", "Rejected"]
     diagnostics: list[DiagnosticDict]
     metrics: ErrorMetricsDict
     obligations: list[dict[str, Any]]
     conservation: list[dict[str, Any]]
+    diagram_wires: list[DiagramWireDict]
     system_equations: list[SystemEquationsDict]
 
 class RuntimeValueDict(TypedDict):

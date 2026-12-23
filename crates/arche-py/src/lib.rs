@@ -3,8 +3,9 @@
 
 mod parallel;
 
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use std::path::PathBuf;
 
 /// Return the version of the native kernel.
@@ -16,9 +17,10 @@ fn version() -> &'static str {
 /// Parse and statically check one `.arc` program, given as a `str`.
 ///
 /// Returns the verification report as a dict with the keys `status` ("Verified", "Conditional" or
-/// "Rejected"), `diagnostics`, `metrics`, `obligations`, `conservation`, and `system_equations`. An invalid program is
-/// reported in `diagnostics`, never raised. Imported modules are looked up in `search_paths`, in order, and then in
-/// the bundled standard library. The GIL is released while checking.
+/// "Rejected"), `diagnostics`, `metrics`, `obligations`, `conservation`, `diagram_wires`, and
+/// `system_equations`. An invalid program is reported in `diagnostics`, never raised. Imported modules
+/// are looked up in `search_paths`, in order, and then in the bundled standard library. The GIL is
+/// released while checking.
 #[pyfunction]
 #[pyo3(signature = (source, search_paths=None))]
 fn verify(
@@ -41,12 +43,22 @@ fn verify_batch(
     py: Python<'_>,
     sources: Vec<String>,
     search_paths: Option<Vec<PathBuf>>,
-) -> PyResult<Vec<Bound<'_, PyAny>>> {
+) -> PyResult<Bound<'_, PyAny>> {
     let roots = search_roots(py, search_paths)?;
-    let reports = py.allow_threads(|| parallel::map_ordered(&sources, |s| report_json(s, &roots)));
-    // Loading one JSON array would be slightly faster but would hold the GIL for the whole batch.
-    let loader = JsonLoader::new(py)?;
-    reports.into_iter().map(|r| loader.load(r)).collect()
+    // Join serialized reports while the GIL is released so Python parses the batch in one call.
+    let batch: serde_json::Result<String> = py.allow_threads(|| {
+        let reports = parallel::map_ordered(&sources, |s| report_json(s, &roots));
+        let mut joined = String::from("[");
+        for (index, report) in reports.into_iter().enumerate() {
+            if index > 0 {
+                joined.push(',');
+            }
+            joined.push_str(&report?);
+        }
+        joined.push(']');
+        Ok(joined)
+    });
+    JsonLoader::new(py)?.load(batch)
 }
 
 /// Verify a program and call its function `entry` with `inputs`, a dict by parameter name.
@@ -66,20 +78,46 @@ fn run<'py>(
     search_paths: Option<Vec<PathBuf>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let roots = search_roots(py, search_paths)?;
-    let inputs: String = match inputs {
-        Some(inputs) => {
-            let dumps = py.import("json")?.getattr("dumps")?;
-            dumps.call1((inputs,))?.extract()?
-        }
-        None => "{}".to_owned(),
+    let serialized = match inputs {
+        Some(inputs) => dump_inputs(py, inputs)?,
+        None => Ok("{}".to_owned()),
     };
     let outcome = py.allow_threads(|| {
-        serde_json::to_string(&match arche_core::parse_inputs(&inputs) {
-            Ok(inputs) => arche_core::run_function(&source, &entry, &inputs, &roots),
-            Err(errors) => arche_core::RunOutcome::failed(errors),
-        })
+        let outcome = match serialized {
+            Ok(inputs) => match arche_core::parse_inputs(&inputs) {
+                Ok(inputs) => arche_core::run_function(&source, &entry, &inputs, &roots),
+                Err(errors) => arche_core::RunOutcome::failed(errors),
+            },
+            Err(reason) => arche_core::RunOutcome::failed(vec![
+                arche_core::ArcheError::RuntimeFailed {
+                    expression: "inputs".to_owned(),
+                    reason,
+                },
+            ]),
+        };
+        serde_json::to_string(&outcome)
     });
     JsonLoader::new(py)?.load(outcome)
+}
+
+/// Serialises Python `inputs` with `allow_nan=False`, converting `ValueError`/`TypeError` into a reason string.
+fn dump_inputs<'py>(
+    py: Python<'py>,
+    inputs: Bound<'py, PyAny>,
+) -> PyResult<Result<String, String>> {
+    let dumps = py.import("json")?.getattr("dumps")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("allow_nan", false)?;
+    match dumps.call((inputs,), Some(&kwargs)) {
+        Ok(dumped) => Ok(Ok(dumped.extract()?)),
+        Err(error)
+            if error.is_instance_of::<PyValueError>(py)
+                || error.is_instance_of::<PyTypeError>(py) =>
+        {
+            Ok(Err(error.value(py).to_string()))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The given search paths, followed by the bundled standard library.

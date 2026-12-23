@@ -231,3 +231,36 @@ system Open : Body { params: k = 1 kg/s, v = [3 m/s, 0, 4 m/s]; }";
     let open = &report.system_equations[2];
     assert_eq!(open.symbolic["mobility(T)"], Some(DIMENSIONLESS));
 }
+
+#[test]
+fn static_semantics_and_parser_regressions() {
+    // Geometry::of_function sees vector-taking callees so `grad(s)` is 3D.
+    let spatial = "fn take_vec(v: vec3<1>) -> 1 { norm(v) }\nfn caller(s: m) -> 1 { take_vec(grad(s)) }";
+    assert_eq!(verify_source(spatial).status, Status::Verified);
+
+    // Non-recursive bridge between two cycles must NOT be flagged as recursive.
+    let bridge = "fn a(x: 1) -> 1 { a(x) + bridge(x) }\nfn bridge(x: 1) -> 1 { b(x) }\nfn b(x: 1) -> 1 { b(x) }";
+    let report = verify_source(bridge);
+    let flagged: Vec<_> = report.diagnostics.iter().map(|d| d.span.slice(bridge)).collect();
+    assert_eq!(flagged, ["a", "b"]);
+
+    // `==` binds looser than `<`: `a < b == true` and `a < b == c < d`.
+    let prec = "fn cmp(a: m, b: m, c: m, d: m) -> bool { (a < b == true) && (a < b == c < d) }
+                field F { a: m; b: m; regime: a < b == true; }
+                system S : F { params: a = 1 m, b = 2 m; }";
+    assert_eq!(verify_source(prec).status, Status::Verified);
+    let inputs = [("a", scalar(1.0, LENGTH)), ("b", scalar(2.0, LENGTH)), ("c", scalar(3.0, LENGTH)), ("d", scalar(4.0, LENGTH))];
+    assert_eq!(run(prec, "cmp", &inputs).value, Some(RuntimeValue::Bool(true)));
+
+    // Runtime comparisons are exact IEEE-754 (no 1e-12 fuzzy equality).
+    let exact = "fn leq(a: m/s, b: m/s) -> bool { a <= b }";
+    let out = run(exact, "leq", &[("a", scalar(299_792_458.000_2, VELOCITY)), ("b", scalar(299_792_458.0, VELOCITY))]);
+    assert_eq!(out.value, Some(RuntimeValue::Bool(false)));
+
+    // Negative literal bounds in indexing and `for` ranges are caught statically.
+    assert_eq!(codes("v[-1]"), ["E0009"]);
+    for bad_loop in ["fn f() -> 1 { for i in -1.5..2 {} 0 }", "fn f() -> 1 { for i in -1e12..0 {} 0 }"] {
+        let rep = verify_source(bad_loop);
+        assert_eq!((rep.status, rep.diagnostics[0].error.code()), (Status::Rejected, "E0009"));
+    }
+}

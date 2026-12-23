@@ -54,9 +54,18 @@ pub fn resolve_functions<'a>(
                 .map(|param| ValueType::resolve(source, &param.ty, diagnostics))
                 .collect(),
             returns: ValueType::resolve(source, &decl.returns, diagnostics),
-            geometry: Geometry::of_function(decl),
+            geometry: Geometry::Line,
         };
         functions.entry(&decl.name.name).or_insert(signature);
+    }
+    let geometries: Vec<_> = functions
+        .iter()
+        .map(|(&name, sig)| (name, Geometry::of_function(sig.decl, &functions)))
+        .collect();
+    for (name, geometry) in geometries {
+        if let Some(sig) = functions.get_mut(name) {
+            sig.geometry = geometry;
+        }
     }
     functions
 }
@@ -77,9 +86,10 @@ pub fn check_functions(context: Context, program: &Program, diagnostics: &mut Ve
             scope.symbols.insert(param.name.name.clone(), symbol);
         }
         let returns = Typing::from(resolve(&decl.returns));
+        let geometry = Geometry::of_function(decl, context.functions);
         let mut inference = Inference {
             returns: Some(returns),
-            ..Inference::new(context, &scope, Geometry::of_function(decl), diagnostics)
+            ..Inference::new(context, &scope, geometry, diagnostics)
         };
         let found = inference.value_block(&decl.body);
         if returns.unify(found).is_none() {
@@ -96,29 +106,27 @@ pub fn check_functions(context: Context, program: &Program, diagnostics: &mut Ve
 fn report_recursion(program: &Program, diagnostics: &mut Vec<Diagnostic>) {
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for decl in declarations(program) {
-        let calls = callees.entry(&decl.name.name).or_default();
+        callees.entry(&decl.name.name).or_default();
+    }
+    let defined: BTreeSet<&str> = callees.keys().copied().collect();
+    for decl in declarations(program) {
+        let Some(calls) = callees.get_mut(decl.name.name.as_str()) else {
+            continue;
+        };
         decl.body.walk(
             &mut |expr| {
                 if let ExprKind::Call { function, .. } = &expr.kind {
-                    calls.insert(&function.name);
+                    if defined.contains(function.name.as_str()) {
+                        calls.insert(&function.name);
+                    }
                 }
             },
             &mut |_| {},
         );
     }
-    // Removing functions without callees or without callers, over and over, leaves the cycles.
-    let mut size = usize::MAX;
-    while callees.len() < size {
-        size = callees.len();
-        let called: BTreeSet<&str> = callees.values().flatten().copied().collect();
-        let names: BTreeSet<&str> = callees.keys().copied().collect();
-        callees.retain(|name, calls| {
-            calls.retain(|callee| names.contains(callee));
-            !calls.is_empty() && called.contains(name)
-        });
-    }
+    let recursive = cyclic_nodes(&callees);
     for decl in declarations(program) {
-        if callees.contains_key(decl.name.name.as_str()) {
+        if recursive.contains(decl.name.name.as_str()) {
             let error = ArcheError::InvalidExpression {
                 expression: decl.name.name.clone(),
                 reason: "a function cannot call itself, directly or through others; \
@@ -128,6 +136,62 @@ fn report_recursion(program: &Program, diagnostics: &mut Vec<Diagnostic>) {
             diagnostics.push(Diagnostic::new(error, decl.name.span));
         }
     }
+}
+
+/// Returns every node belonging to at least one directed cycle using iterative Kosaraju SCCs.
+fn cyclic_nodes<'a>(callees: &BTreeMap<&'a str, BTreeSet<&'a str>>) -> BTreeSet<&'a str> {
+    let mut callers: BTreeMap<&'a str, Vec<&'a str>> = BTreeMap::new();
+    for (&caller, calls) in callees {
+        for &callee in calls {
+            callers.entry(callee).or_default().push(caller);
+        }
+    }
+    let mut visited = BTreeSet::new();
+    let mut order = Vec::with_capacity(callees.len());
+    for &start in callees.keys() {
+        if !visited.insert(start) {
+            continue;
+        }
+        let mut stack = vec![(start, false)];
+        while let Some((node, done)) = stack.pop() {
+            if done {
+                order.push(node);
+                continue;
+            }
+            stack.push((node, true));
+            if let Some(nexts) = callees.get(node) {
+                for &next in nexts {
+                    if visited.insert(next) {
+                        stack.push((next, false));
+                    }
+                }
+            }
+        }
+    }
+    let mut assigned = BTreeSet::new();
+    let mut cyclic = BTreeSet::new();
+    for start in order.into_iter().rev() {
+        if !assigned.insert(start) {
+            continue;
+        }
+        let mut component = Vec::new();
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            component.push(node);
+            if let Some(prevs) = callers.get(node) {
+                for &prev in prevs {
+                    if assigned.insert(prev) {
+                        stack.push(prev);
+                    }
+                }
+            }
+        }
+        let self_loop = callees.get(start).is_some_and(|calls| calls.contains(start));
+        if component.len() > 1 || self_loop {
+            cyclic.extend(component);
+        }
+    }
+    cyclic
 }
 
 fn declarations(program: &Program) -> impl Iterator<Item = &FnDecl> {

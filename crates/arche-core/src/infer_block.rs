@@ -5,7 +5,7 @@ use crate::ast::{Block, Branches, Expr, ExprKind, Ident, Stmt, StmtKind, TypeExp
 use crate::declarations::unresolved;
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
-use crate::infer::Inference;
+use crate::infer::{literal_number, Inference};
 use crate::scope::{Scope, Symbol};
 use crate::span::Span;
 use crate::types::{Typing, ValueType};
@@ -167,16 +167,12 @@ impl Inference<'_> {
                 self.conflict("for range", NUMBER, found, bound.span);
             }
         }
-        let literal = |expr: &Expr| match expr.kind {
-            ExprKind::Literal { value, unit: None } => Some(value),
-            _ => None,
-        };
         for bound in [start, end] {
-            if literal(bound).is_some_and(|value| value.fract() != 0.0) {
+            if literal_number(bound).is_some_and(|value| value.fract() != 0.0) {
                 self.report(bound.span, "the bounds of a range must be integers");
             }
         }
-        if let (Some(start), Some(end)) = (literal(start), literal(end)) {
+        if let (Some(start), Some(end)) = (literal_number(start), literal_number(end)) {
             if end - start > MAX_STEPS as f64 {
                 let reason = format!("a loop can have at most {MAX_STEPS} iterations");
                 self.report(span, &reason);

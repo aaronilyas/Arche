@@ -1,17 +1,17 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
-//! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (sorted `Diagnostic`s, `OracleObligation`s, `ConservationObligation`s, `SystemEquations`).
+//! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (`Diagnostic`s, `OracleObligation`s, `ConservationObligation`s, `DiagramWire`s, `SystemEquations`).
 
-use crate::ast::{ConstraintKind, Ident, Item, Program, SystemDecl};
+use crate::ast::{Ident, Item, Program, SystemDecl};
 use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unresolved, Field};
 use crate::diagnostic::Diagnostic;
-use crate::diagram::{check_diagram, ConservationObligation};
+use crate::diagram::{check_diagram, ConservationObligation, DiagramWire};
 use crate::error::ArcheError;
 use crate::eval::Halt;
 use crate::geometry::Geometry;
 use crate::infer::Inference;
-use crate::lowering::{obligation, system_equations};
+use crate::lowering::{obligation, standalone_obligation, system_equations};
 use crate::params::bind_params;
-use crate::regime::{OracleObligation, SystemEquations, Verdict};
+use crate::regime::{violation_error, OracleObligation, SystemEquations, Verdict};
 use crate::scope::{collect_symbols, Scope};
 use crate::signature::{check_functions, function_name, resolve_functions, Context};
 use crate::span::Span;
@@ -28,6 +28,9 @@ pub struct CheckOutcome {
     pub obligations: Vec<OracleObligation>,
     /// Balances claimed by diagram nodes, by diagram, node, and conserved quantity in source order.
     pub conservation: Vec<ConservationObligation>,
+    /// Resolved wires and hyperedges of every diagram, in source order.
+    #[serde(default)]
+    pub diagram_wires: Vec<DiagramWire>,
     /// Lowered equations and constraints of each system of a known field, for consistency checking and simulation.
     #[serde(default)]
     pub system_equations: Vec<SystemEquations>,
@@ -61,10 +64,12 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
                 check_system(context, system, field, &mut outcome);
             }
             Item::Diagram(diagram) => {
-                let balances = check_diagram(source, diagram, &traits, &mut outcome.diagnostics);
-                // Balances refer to a diagram by name, so only its first definition contributes any.
+                let (balances, wires) =
+                    check_diagram(source, diagram, &traits, &mut outcome.diagnostics);
+                // Balances and wires refer to a diagram by name, so only its first definition contributes any.
                 if diagrams.insert(&diagram.name.name) {
                     outcome.conservation.extend(balances);
+                    outcome.diagram_wires.extend(wires);
                 }
             }
             Item::Import(_) | Item::Function(_) | Item::Trait(_) | Item::Field(_) => {}
@@ -117,9 +122,27 @@ fn check_system(
                 }
                 None
             }
-            Err(Halt::Blocked | Halt::Irreducible) => None,
+            Err(Halt::Blocked) => None,
+            Err(Halt::Irreducible) => {
+                if diagnostics.len() == errors_before && field.regime_errors.is_empty() {
+                    let error = ArcheError::InvalidExpression {
+                        expression: system.name.name.clone(),
+                        reason: "system could not be reduced to scalar equations".to_owned(),
+                    };
+                    diagnostics.push(Diagnostic::new(error, system.name.span));
+                }
+                None
+            }
         };
-        check_regimes(context, system, field, &scope, lowered.as_ref(), outcome);
+        check_regimes(
+            context,
+            system,
+            field,
+            &scope,
+            lowered.as_ref(),
+            errors_before,
+            outcome,
+        );
         outcome.system_equations.extend(lowered);
     }
 }
@@ -130,6 +153,7 @@ fn check_regimes(
     field: &Field,
     scope: &Scope,
     lowered: Option<&SystemEquations>,
+    errors_before: usize,
     outcome: &mut CheckOutcome,
 ) {
     let diagnostics = &mut outcome.diagnostics;
@@ -156,29 +180,16 @@ fn check_regimes(
         let responsible = responsible_span(system, &symbols);
         match verdict {
             Verdict::Satisfied | Verdict::Blocked => {}
+            Verdict::Violated { .. } | Verdict::Undefined(_)
+                if field.decided_errors.contains(&index) => {}
             Verdict::Violated {
                 reason,
                 lhs_si,
                 rhs_si,
                 margin,
             } => {
-                let text = constraint.span.slice(context.source).to_owned();
-                let error = match constraint.kind {
-                    ConstraintKind::Regime => ArcheError::RegimeViolated {
-                        regime: text,
-                        reason,
-                        lhs_si,
-                        rhs_si,
-                        margin,
-                    },
-                    ConstraintKind::Assumption => ArcheError::IdealizationViolated {
-                        assumption: text,
-                        reason,
-                        lhs_si,
-                        rhs_si,
-                        margin,
-                    },
-                };
+                let error =
+                    violation_error(context.source, constraint, reason, lhs_si, rhs_si, margin);
                 diagnostics.push(Diagnostic::new(error, responsible).with_related(constraint.span));
             }
             Verdict::Undefined(errors) => diagnostics.extend(errors.into_iter().map(|d| {
@@ -193,10 +204,21 @@ fn check_regimes(
                 diagnostics.extend(caused_here);
             }
             Verdict::Undecided { unknowns } if resolved => {
-                let lowered = lowered.and_then(|s| Some((s, s.constraints.get(index)?)));
-                outcome
-                    .obligations
-                    .extend(lowered.map(|(s, c)| obligation(s, c, unknowns)));
+                if let Some((s, c)) = lowered.and_then(|s| Some((s, s.constraints.get(index)?))) {
+                    outcome.obligations.push(obligation(s, c, unknowns));
+                } else if let Ok(fallback) =
+                    standalone_obligation(context, system, constraint, scope, unknowns)
+                {
+                    outcome.obligations.push(fallback);
+                } else if diagnostics.len() == errors_before && field.regime_errors.is_empty() {
+                    let error = ArcheError::InvalidExpression {
+                        expression: constraint.span.slice(context.source).to_owned(),
+                        reason: "regime constraint could not be lowered for verification"
+                            .to_owned(),
+                    };
+                    diagnostics
+                        .push(Diagnostic::new(error, responsible).with_related(constraint.span));
+                }
             }
             Verdict::Undecided { .. } => {}
         }

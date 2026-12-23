@@ -1,7 +1,8 @@
 //! Diagram validator: a typed directed hypergraph of nodes, ports, and wires, independent of any domain.
-//! Inputs: `&str` source, `&DiagramDecl`, `&Traits`; outputs: pushed `Diagnostic`s and `Vec<ConservationObligation>`.
+//! Inputs: `&str` source, `&DiagramDecl`, `&Traits`; outputs: pushed `Diagnostic`s, `Vec<ConservationObligation>`, and `Vec<DiagramWire>`.
 
 use crate::ast::{DiagramDecl, NodeDecl, PortDecl, PortDirection, PortRef, UnitExpr, WireDecl};
+pub use crate::conservation::ConservationObligation;
 use crate::conservation::{conserve, CONSERVES};
 use crate::declarations::{find_trait, report_duplicates, unit_dimension, unresolved, Traits};
 use crate::diagnostic::Diagnostic;
@@ -12,20 +13,15 @@ use crate::units::Dimension;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A balance that a node claims through the trait `Conserves`: what flows in of one dimension flows out.
+/// A resolved wire (or hyperedge) in a diagram, connecting output ports to input ports.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConservationObligation {
+pub struct DiagramWire {
     pub diagram: String,
-    pub node: String,
-    /// The dimension of every port in the balance; the node's other ports are not conserved.
-    pub dimension: Dimension,
-    /// Input ports as `node.port`, in declaration order.
-    pub inflows: Vec<String>,
-    /// Output ports as `node.port`, in declaration order.
-    pub outflows: Vec<String>,
-    /// `R1.a + R1.b == R1.out`; a side without ports is `0`.
-    pub equation: String,
-    /// The node's name.
+    /// Source ports as `node.port`, in source order.
+    pub sources: Vec<String>,
+    /// Target ports as `node.port`, in source order.
+    pub targets: Vec<String>,
+    /// Span of the wire statement.
     pub span: Span,
 }
 
@@ -52,14 +48,20 @@ struct End<'a> {
     dimension: Dimension,
 }
 
-/// Checks one diagram and returns the balances its nodes claim, in source order; first definitions win.
+/// Checks one diagram and returns its conservation balances and resolved wires, in source order.
 pub fn check_diagram(
     source: &str,
     diagram: &DiagramDecl,
     traits: &Traits,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Vec<ConservationObligation> {
+) -> (Vec<ConservationObligation>, Vec<DiagramWire>) {
     report_duplicates("node", diagram.nodes.iter().map(|n| &n.name), diagnostics);
+    let connected: BTreeSet<Key> = diagram
+        .wires
+        .iter()
+        .flat_map(|wire| wire.sources.iter().chain(&wire.targets))
+        .map(key)
+        .collect();
     let mut graph = Graph::default();
     let mut conservation = Vec::new();
     for node in &diagram.nodes {
@@ -76,8 +78,8 @@ pub fn check_diagram(
             continue;
         }
         if let Some((reference, quantities)) = claim {
-            let balances = conserve(diagram, node, &ports, reference, quantities, diagnostics);
-            conservation.extend(balances);
+            let args = (diagram, node, &ports[..], &connected, reference, quantities);
+            conservation.extend(conserve(args.0, args.1, args.2, args.3, args.4, args.5, diagnostics));
         }
         for port in ports {
             let key = (node.name.name.as_str(), port.decl.name.name.as_str());
@@ -85,11 +87,18 @@ pub fn check_diagram(
         }
     }
 
+    let mut wires = Vec::with_capacity(diagram.wires.len());
     for wire in &diagram.wires {
         check_wire(source, wire, &graph, diagnostics);
+        wires.push(DiagramWire {
+            diagram: diagram.name.name.clone(),
+            sources: wire.sources.iter().map(written).collect(),
+            targets: wire.targets.iter().map(written).collect(),
+            span: wire.span,
+        });
     }
-    report_dangling(diagram, &graph, diagnostics);
-    conservation
+    report_dangling(&connected, &graph, diagnostics);
+    (conservation, wires)
 }
 
 /// Resolves the ports of a node, dropping repeated names after reporting them.
@@ -129,31 +138,29 @@ fn check_wire(source: &str, wire: &WireDecl, graph: &Graph<'_>, diagnostics: &mu
     let Some(first) = sources.first() else {
         return;
     };
-    // Every target disagrees with one of these two sources unless the whole wire agrees.
-    let other = sources.iter().find(|s| s.dimension != first.dimension);
-    for target in &targets {
-        let conflict = if target.dimension == first.dimension {
-            other
-        } else {
-            Some(first)
-        };
-        if let Some(conflict) = conflict {
-            let reason = format!(
-                "{}, but {}",
-                conflict.describe(source),
-                target.describe(source)
-            );
-            let distance = Some(conflict.dimension.l1_distance(target.dimension));
-            let error = mismatch(
-                Some(conflict.reference),
-                Some(target.reference),
-                reason,
-                distance,
-            );
-            let diagnostic = Diagnostic::new(error, target.reference.span);
-            diagnostics.push(diagnostic.with_related(target.port.span));
+    // Report every incompatible source even if targets are missing or invalid.
+    for other in &sources[1..] {
+        if other.dimension != first.dimension {
+            report_mismatch(source, first, other, diagnostics);
         }
     }
+    for target in &targets {
+        if target.dimension != first.dimension {
+            report_mismatch(source, first, target, diagnostics);
+        }
+    }
+}
+
+fn report_mismatch(
+    source: &str,
+    expected: &End<'_>,
+    offending: &End<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let reason = format!("{}, but {}", expected.describe(source), offending.describe(source));
+    let distance = Some(expected.dimension.l1_distance(offending.dimension));
+    let error = mismatch(Some(expected.reference), Some(offending.reference), reason, distance);
+    diagnostics.push(Diagnostic::new(error, offending.reference.span).with_related(offending.port.span));
 }
 
 impl Graph<'_> {
@@ -250,10 +257,7 @@ fn mismatch(
 }
 
 /// Reports required ports that no wire mentions; a mention counts even if the wire is erroneous.
-fn report_dangling(diagram: &DiagramDecl, graph: &Graph<'_>, diagnostics: &mut Vec<Diagnostic>) {
-    let wires = diagram.wires.iter();
-    let mentions = wires.flat_map(|wire| wire.sources.iter().chain(&wire.targets));
-    let connected: BTreeSet<Key> = mentions.map(key).collect();
+fn report_dangling(connected: &BTreeSet<Key>, graph: &Graph<'_>, diagnostics: &mut Vec<Diagnostic>) {
     for (key, port) in &graph.ports {
         if port.decl.required && !connected.contains(key) {
             let direction = match port.decl.direction {

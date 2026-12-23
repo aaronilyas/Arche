@@ -40,51 +40,44 @@ impl Parser<'_> {
         false
     }
 
-    /// Parses `a < b < c` into the constraints `a < b` and `b < c`, or a condition such as `f(x)`.
+    /// Parses `a < b < c`, `a < b == c < d`, or a condition such as `f(x)` into constraints.
     fn comparison_chain(
         &mut self,
         kind: ConstraintKind,
         constraints: &mut Vec<Constraint>,
     ) -> Parsed<()> {
-        let mut lhs = self.arithmetic()?;
+        let expr = self.budgeted(Self::equality)?;
         if self.at(TokenKind::Assign) {
             let message = "expected a comparison, found `=`; use `==` to compare in a regime";
             return self.fail(message, self.peek().span);
         }
-        if self.comparison_operator().is_none() {
-            let complete = matches!(
-                self.peek().kind,
-                TokenKind::Semi | TokenKind::AndAnd | TokenKind::RBrace
-            );
-            if complete && may_be_condition(&lhs) {
-                flatten(lhs, kind, constraints);
-                return Ok(());
-            }
-            return self.unexpected("a comparison operator such as `<` or `>=`");
+        if matches!(expr.kind, ExprKind::Compare { .. } | ExprKind::Logic { .. }) {
+            flatten(expr, kind, constraints);
+            return Ok(());
         }
-        while let Some(op) = self.comparison_operator() {
-            self.bump();
-            let rhs = self.arithmetic()?;
-            let next_lhs = rhs.clone();
-            let span = lhs.span.to(rhs.span);
-            constraints.push(Constraint {
-                lhs,
-                op,
-                rhs,
-                kind,
-                span,
-            });
-            lhs = next_lhs;
+        let complete = matches!(
+            self.peek().kind,
+            TokenKind::Semi | TokenKind::AndAnd | TokenKind::RBrace
+        );
+        if complete && may_be_condition(&expr) {
+            flatten(expr, kind, constraints);
+            return Ok(());
         }
-        Ok(())
+        self.unexpected("a comparison operator such as `<` or `>=`")
     }
 
-    fn comparison_operator(&self) -> Option<CmpOp> {
+    fn ordering_operator(&self) -> Option<CmpOp> {
         Some(match self.peek().kind {
             TokenKind::Lt => CmpOp::Lt,
             TokenKind::Le => CmpOp::Le,
             TokenKind::Gt => CmpOp::Gt,
             TokenKind::Ge => CmpOp::Ge,
+            _ => return None,
+        })
+    }
+
+    fn equality_operator(&self) -> Option<CmpOp> {
+        Some(match self.peek().kind {
             TokenKind::EqEq => CmpOp::Eq,
             TokenKind::NotEq => CmpOp::Ne,
             _ => return None,
@@ -102,19 +95,36 @@ impl Parser<'_> {
     }
 
     fn conjunction(&mut self) -> Parsed<Expr> {
-        let mut lhs = self.comparison()?;
+        let mut lhs = self.equality()?;
         while self.eat(TokenKind::AndAnd) {
-            let rhs = self.comparison()?;
+            let rhs = self.equality()?;
             lhs = self.logic(LogicOp::And, lhs, rhs)?;
         }
         Ok(lhs)
     }
 
-    /// Parses `sum (op sum)*`, reading `a < b < c` as `a < b && b < c`.
+    /// Parses `comparison (('==' | '!=') comparison)*`, so `a < b == true` is `(a < b) == true`.
+    fn equality(&mut self) -> Parsed<Expr> {
+        let mut lhs = self.comparison()?;
+        while let Some(op) = self.equality_operator() {
+            self.bump();
+            let rhs = self.comparison()?;
+            let span = lhs.span.to(rhs.span);
+            let kind = ExprKind::Compare {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+            lhs = self.node(kind, span)?;
+        }
+        Ok(lhs)
+    }
+
+    /// Parses `sum (('<' | '<=' | '>' | '>=') sum)*`, reading `a < b < c` as `a < b && b < c`.
     fn comparison(&mut self) -> Parsed<Expr> {
         let mut lhs = self.sum()?;
         let mut chain = None;
-        while let Some(op) = self.comparison_operator() {
+        while let Some(op) = self.ordering_operator() {
             self.bump();
             let rhs = self.sum()?;
             let next_lhs = rhs.clone();

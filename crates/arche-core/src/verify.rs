@@ -1,9 +1,9 @@
 //! End-to-end static verification of `.arc` source: parse, resolve imports, then check.
-//! Inputs: `&str` source or `&Path`, `&[PathBuf]` search roots; output: `VerificationReport` (`Status`, `Vec<Diagnostic>`, `ErrorMetrics`, `Vec<OracleObligation>`, `Vec<ConservationObligation>`).
+//! Inputs: `&str` source or `&Path`, `&[PathBuf]` search roots; output: `VerificationReport`.
 
 use crate::checker::{check, CheckOutcome};
 use crate::diagnostic::Diagnostic;
-use crate::diagram::ConservationObligation;
+use crate::diagram::{ConservationObligation, DiagramWire};
 use crate::error::ArcheError;
 use crate::metrics::ErrorMetrics;
 use crate::regime::{OracleObligation, SystemEquations};
@@ -38,6 +38,9 @@ pub struct VerificationReport {
     pub obligations: Vec<OracleObligation>,
     /// Balances claimed by diagram nodes, which are never decided statically.
     pub conservation: Vec<ConservationObligation>,
+    /// Resolved wires and hyperedges of every diagram, including imported modules.
+    #[serde(default)]
+    pub diagram_wires: Vec<DiagramWire>,
     /// Lowered equations and constraints of every system, for consistency checking and simulation.
     #[serde(default)]
     pub system_equations: Vec<SystemEquations>,
@@ -94,6 +97,9 @@ fn report(resolved: &Resolved) -> VerificationReport {
     for balance in &mut outcome.conservation {
         balance.span = map.in_main(balance.span);
     }
+    for wire in &mut outcome.diagram_wires {
+        wire.span = map.in_main(wire.span);
+    }
     for system in &mut outcome.system_equations {
         system.span = map.in_main(system.span);
         let constraints = system.constraints.iter_mut().map(|c| &mut c.span);
@@ -119,6 +125,7 @@ fn assemble(outcome: CheckOutcome) -> VerificationReport {
         metrics,
         obligations: outcome.obligations,
         conservation: outcome.conservation,
+        diagram_wires: outcome.diagram_wires,
         system_equations: outcome.system_equations,
     }
 }

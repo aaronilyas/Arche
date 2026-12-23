@@ -145,3 +145,62 @@ fn conserving_node_emits_obligation() {
     assert_eq!(expression, "junction : Conserves");
     assert_eq!(report.conservation, []);
 }
+
+#[test]
+fn hyperedge_reports_all_bad_sources_and_exports_wires() {
+    let source = "diagram Bus {
+        node s1 (out: Voltage);
+        node s2 (out: Current);
+        node s3 (out: m);
+        node t1 (in: Voltage);
+        wire s1.out, s2.out, s3.out -> t1.in;
+        wire s1.out, s2.out -> missing.in;
+    }";
+    let report = verify_source(source);
+    let mismatches: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.error.code() == "E0005")
+        .map(|d| d.span.slice(source))
+        .collect();
+    // Both s2.out and s3.out are reported on wire 1, and s2.out is still reported when target is missing.
+    assert_eq!(mismatches, ["s2.out", "s3.out", "s2.out"]);
+
+    // Valid hyperedge exports topology in `diagram_wires`.
+    let valid = "diagram Net {
+        node a (out: A);
+        node b (out: A);
+        node c (in: A);
+        wire a.out, b.out -> c.in;
+    }";
+    let report = verify_source(valid);
+    assert_eq!(report.status, Status::Verified);
+    assert_eq!(report.diagram_wires.len(), 1);
+    assert_eq!(report.diagram_wires[0].diagram, "Net");
+    assert_eq!(report.diagram_wires[0].sources, ["a.out", "b.out"]);
+    assert_eq!(report.diagram_wires[0].targets, ["c.in"]);
+    assert_eq!(
+        report.diagram_wires[0].span.slice(valid),
+        "wire a.out, b.out -> c.in"
+    );
+}
+
+#[test]
+fn unconnected_optional_port_excluded_from_conservation() {
+    let source = "trait Conserves { I: A; }
+    diagram Circuit {
+        node src (out: A);
+        node j : Conserves (in i: A, out a: A, optional out bleed: A);
+        node dst (in: A);
+        wire src.out -> j.i;
+        wire j.a -> dst.in;
+    }";
+    let report = verify_source(source);
+    assert_eq!(report.status, Status::Conditional, "{report:#?}");
+    let [balance] = report.conservation.as_slice() else {
+        panic!("expected one balance, got {:#?}", report.conservation);
+    };
+    assert_eq!(balance.inflows, ["j.i"]);
+    assert_eq!(balance.outflows, ["j.a"]);
+    assert_eq!(balance.equation, "j.i == j.a");
+}

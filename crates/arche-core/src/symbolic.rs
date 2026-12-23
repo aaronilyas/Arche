@@ -1,5 +1,5 @@
 //! Reduction of expressions of any type to scalar arithmetic on named quantities, one expression per component.
-//! Inputs: type-checked `&Expr`, `Geometry`, `&Scope`; outputs: `Outcome<Vec<Expr>>` and the opaque quantities used.
+//! Inputs: type-checked `&Expr`, `Geometry`, `&Scope`; outputs: `Outcome<Tensor<Expr>>` and the opaque quantities used.
 
 use crate::algebra::{Algebra, Outcome, Tensor, Value};
 use crate::ast::{BinaryOp, Expr, ExprKind, Ident, UnitExpr};
@@ -48,10 +48,10 @@ impl<'a> Reducer<'a> {
         }
     }
 
-    /// Reduces `expr` to its components in order; a `bool` is the number 0 or 1.
-    pub fn reduce(&mut self, expr: &'a Expr, geometry: Geometry) -> Outcome<Vec<Expr>> {
+    /// Reduces `expr` to its components in order, preserving its tensor shape; a `bool` is 0 or 1.
+    pub fn reduce(&mut self, expr: &'a Expr, geometry: Geometry) -> Outcome<Tensor<Expr>> {
         if geometry == Geometry::Line && self.is_plain(expr) {
-            return Ok(vec![expr.clone()]);
+            return Ok(Tensor::scalar(expr.clone()));
         }
         let algebra = Symbolic(&mut *self);
         let value = match Interpreter::new(algebra.0.context, algebra, geometry).eval(expr) {
@@ -63,13 +63,16 @@ impl<'a> Reducer<'a> {
                 };
                 let dimension = Some(Dimension::DIMENSIONLESS);
                 self.opaque.insert(name.clone(), dimension);
-                return Ok(vec![symbol(name, expr.span)]);
+                return Ok(Tensor::scalar(symbol(name, expr.span)));
             }
             result => result?,
         };
         Ok(match value {
-            Value::Tensor(tensor) => tensor.items.into_iter().map(|term| term.expr).collect(),
-            Value::Bool(value) => vec![number(f64::from(u8::from(value)), expr.span)],
+            Value::Tensor(tensor) => Tensor {
+                shape: tensor.shape,
+                items: tensor.items.into_iter().map(|term| term.expr).collect(),
+            },
+            Value::Bool(value) => Tensor::scalar(number(f64::from(u8::from(value)), expr.span)),
         })
     }
 

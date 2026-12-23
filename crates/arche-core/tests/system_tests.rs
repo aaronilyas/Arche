@@ -58,3 +58,18 @@ fn definitions_of_known_parameters_are_kept_apart_from_equations() {
         [Instruction::Quantity("L".to_owned())]
     );
 }
+
+#[test]
+fn matrix_equations_use_row_col_component_labels() {
+    let mat = "field M { A: mat2<1>; B: mat2<1>; } system S : M { eq: A = B; }";
+    let rep = verify_source(mat);
+    assert_eq!(
+        rep.system_equations[0].equations,
+        [
+            "A = B // [0][0]",
+            "A = B // [0][1]",
+            "A = B // [1][0]",
+            "A = B // [1][1]",
+        ]
+    );
+}

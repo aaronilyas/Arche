@@ -5,7 +5,6 @@ use crate::algebra::{combine, Algebra, Outcome, Tensor, Value};
 use crate::ast::{CmpOp, Expr, ExprKind, LogicOp};
 use crate::eval::Halt;
 use crate::geometry::Geometry;
-use crate::regime::holds;
 use crate::signature::Context;
 use crate::span::Span;
 use crate::types::Shape;
@@ -217,8 +216,16 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
                 let (Some(a), Some(b)) = (a.items.first(), b.items.first()) else {
                     return Err(self.ill_typed(lhs.span));
                 };
-                let a = self.algebra.concrete(lhs, a)?;
-                Ok(holds(op, a, self.algebra.concrete(rhs, b)?))
+                let a = self.algebra.concrete(lhs, a)?.value;
+                let b = self.algebra.concrete(rhs, b)?.value;
+                Ok(match op {
+                    CmpOp::Lt => a < b,
+                    CmpOp::Le => a <= b,
+                    CmpOp::Gt => a > b,
+                    CmpOp::Ge => a >= b,
+                    CmpOp::Eq => a == b,
+                    CmpOp::Ne => a != b,
+                })
             }
             _ => Err(self.ill_typed(rhs.span)),
         }

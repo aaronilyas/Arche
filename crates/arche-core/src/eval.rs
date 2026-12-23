@@ -8,9 +8,9 @@ use crate::functions::{lookup, Function};
 use crate::quantity::resolve_unit;
 use crate::scope::{Binding, Scope};
 
-/// Relative difference up to which two values count as equal, absorbing unit-conversion rounding:
-/// `10 nm` is not greater than `1e-8 m`, and `10 nm - 1e-8 m` is exactly zero.
-pub const RELATIVE_TOLERANCE: f64 = 1e-12;
+/// Relative difference up to which two values count as equal, absorbing unit-conversion rounding
+/// (~45 ULPs): `10 nm` is not greater than `1e-8 m`, while real violations like `0.2 mm/s` on `c` fail.
+pub const RELATIVE_TOLERANCE: f64 = 1e-14;
 
 /// A known value plus the largest term of the sum it came from, which bounds cancellation error.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -47,14 +47,19 @@ impl Number {
         }
     }
 
-    /// Adds two numbers; a result within tolerance of cancelling completely is exactly zero.
+    /// Adds two numbers; a result within unit-conversion rounding of cancelling completely is zero,
+    /// resetting its magnitude so subsequent terms cannot be swallowed by stale cancellation scale.
     fn plus(self, rhs: Self) -> Self {
         let sum = self.value + rhs.value;
         let magnitude = self.magnitude.max(rhs.magnitude);
-        let cancels = sum.abs() <= RELATIVE_TOLERANCE * magnitude;
-        Self {
-            value: if cancels { 0.0 } else { sum },
-            magnitude,
+        let cancels = sum == 0.0 || sum.abs() <= RELATIVE_TOLERANCE * magnitude;
+        if cancels {
+            Self::new(0.0)
+        } else {
+            Self {
+                value: sum,
+                magnitude,
+            }
         }
     }
 

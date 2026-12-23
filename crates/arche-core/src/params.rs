@@ -114,11 +114,12 @@ fn bind(
         Ok(number.map_or(Binding::Symbolic, |number| Binding::Known(number.value)))
     };
     let components = Reducer::new(context, scope).reduce(value, geometry);
-    let bindings = components.and_then(|components| components.iter().map(evaluate).collect());
+    let bindings = components.and_then(|tensor| tensor.items.iter().map(evaluate).collect());
     match bindings {
         Ok(bindings) => Ok(bindings),
         Err(Halt::Invalid(errors)) => Err(errors),
-        Err(Halt::Blocked | Halt::Irreducible) => Ok(vec![Binding::Failed]),
+        Err(Halt::Blocked) => Ok(vec![Binding::Failed]),
+        Err(Halt::Irreducible) => Ok(vec![Binding::Symbolic]),
     }
 }
 

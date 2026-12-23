@@ -5,13 +5,13 @@ use crate::ast::{FieldDecl, Ident, Item, Program, QuantityDecl, UnitExpr};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::quantity::resolve_unit;
-use crate::regime::{ValidityEnvelope, Verdict};
+use crate::regime::{violation_error, ValidityEnvelope, Verdict};
 use crate::scope::{Binding, Scope};
 use crate::signature::Context;
 use crate::span::Span;
 use crate::types::{Typing, ValueType};
 use crate::units::Dimension;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A field with the quantities of its traits composed in.
 pub struct Field {
@@ -20,6 +20,8 @@ pub struct Field {
     pub envelope: ValidityEnvelope,
     /// Errors in the regimes that exist independently of any system.
     pub regime_errors: Vec<Diagnostic>,
+    /// Indices of constraints already reported as `Violated` or `Undefined` on the standalone field.
+    pub decided_errors: BTreeSet<usize>,
 }
 
 /// A quantity declaration with its type, or `None` if its unit is erroneous.
@@ -172,19 +174,35 @@ fn compose(
     let envelope = ValidityEnvelope {
         constraints: decl.regimes.clone(),
     };
-    let regime_errors: Vec<_> = envelope
-        .evaluate(context, &scope)
-        .filter_map(|(_, verdict)| match verdict {
-            Verdict::IllFormed(errors) => Some(errors),
-            _ => None,
-        })
-        .flatten()
-        .collect();
+    let mut regime_errors = Vec::new();
+    let mut decided_errors = BTreeSet::new();
+    for (index, (constraint, verdict)) in envelope.evaluate(context, &scope).enumerate() {
+        match verdict {
+            Verdict::IllFormed(errors) => regime_errors.extend(errors),
+            Verdict::Violated {
+                reason,
+                lhs_si,
+                rhs_si,
+                margin,
+            } => {
+                let error =
+                    violation_error(context.source, constraint, reason, lhs_si, rhs_si, margin);
+                regime_errors.push(Diagnostic::new(error, constraint.span));
+                decided_errors.insert(index);
+            }
+            Verdict::Undefined(errors) => {
+                regime_errors.extend(errors);
+                decided_errors.insert(index);
+            }
+            Verdict::Satisfied | Verdict::Undecided { .. } | Verdict::Blocked => {}
+        }
+    }
     diagnostics.extend(regime_errors.iter().cloned());
     Field {
         scope,
         envelope,
         regime_errors,
+        decided_errors,
     }
 }
 

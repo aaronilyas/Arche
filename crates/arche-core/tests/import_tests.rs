@@ -120,3 +120,21 @@ fn spans_stay_exact_in_the_main_file_and_lead_to_errors_in_modules() {
     // The violated regime is in the module, too.
     assert_eq!(violation.related, Some(inner.span));
 }
+
+#[test]
+fn imported_diagram_wires_are_exported_with_main_spans() {
+    let module = "diagram Sub {
+        node a (out: A);
+        node b (in: A);
+        wire a.out -> b.in;
+    }";
+    let tree = Tree::new("wires", &[("sub.arc", module)]);
+    let source = "import sub;\n";
+    let report = verify_source_with_paths(source, &tree.roots(&[""]));
+    assert_eq!(report.status, Status::Verified, "{report:#?}");
+    assert_eq!(report.diagram_wires.len(), 1);
+    assert_eq!(report.diagram_wires[0].diagram, "Sub");
+    assert_eq!(report.diagram_wires[0].sources, ["a.out"]);
+    assert_eq!(report.diagram_wires[0].targets, ["b.in"]);
+    assert_eq!(report.diagram_wires[0].span.slice(source), "import sub");
+}

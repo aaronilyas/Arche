@@ -3,6 +3,7 @@
 
 use crate::ast::{CmpOp, Constraint, ConstraintKind, ExprKind};
 use crate::diagnostic::Diagnostic;
+use crate::error::ArcheError;
 use crate::eval::{Evaluation, Halt, Number};
 use crate::geometry::Geometry;
 use crate::infer::Inference;
@@ -163,7 +164,15 @@ fn evaluate_constraint(context: Context, scope: &Scope, constraint: &Constraint)
                 unknowns: evaluation.unknowns,
             }
         }
-        Err(Halt::Blocked | Halt::Irreducible) => return Verdict::Blocked,
+        Err(Halt::Blocked) => return Verdict::Blocked,
+        Err(Halt::Irreducible) => {
+            let unknowns = if evaluation.unknowns.is_empty() {
+                vec![constraint.span.slice(source).to_owned()]
+            } else {
+                evaluation.unknowns
+            };
+            return Verdict::Undecided { unknowns };
+        }
         Err(Halt::Invalid(diagnostics)) => return Verdict::Undefined(diagnostics),
     };
     if holds(*op, left, right) {
@@ -206,13 +215,41 @@ fn evaluate_constraint(context: Context, scope: &Scope, constraint: &Constraint)
     }
 }
 
-/// Dimensionless normalized violation magnitude `|lhs - rhs| / max(|rhs|, 1e-12)`, finite and `>= 0`.
+/// Constructs the `RegimeViolated` or `IdealizationViolated` error for a violated constraint.
+pub fn violation_error(
+    source: &str,
+    constraint: &Constraint,
+    reason: String,
+    lhs_si: f64,
+    rhs_si: f64,
+    margin: f64,
+) -> ArcheError {
+    let text = constraint.span.slice(source).to_owned();
+    match constraint.kind {
+        ConstraintKind::Regime => ArcheError::RegimeViolated {
+            regime: text,
+            reason,
+            lhs_si,
+            rhs_si,
+            margin,
+        },
+        ConstraintKind::Assumption => ArcheError::IdealizationViolated {
+            assumption: text,
+            reason,
+            lhs_si,
+            rhs_si,
+            margin,
+        },
+    }
+}
+
+/// Dimensionless symmetric violation magnitude `|lhs - rhs| / max(|lhs|, |rhs|)`, finite and `>= 0`.
 pub fn violation_margin(lhs_si: f64, rhs_si: f64, approx_equal: bool) -> f64 {
     if approx_equal {
         return 0.0;
     }
     let diff = (lhs_si - rhs_si).abs();
-    let denom = rhs_si.abs().max(1e-12);
+    let denom = lhs_si.abs().max(rhs_si.abs()).max(f64::MIN_POSITIVE);
     let ratio = diff / denom;
     if ratio.is_finite() {
         ratio.max(0.0)

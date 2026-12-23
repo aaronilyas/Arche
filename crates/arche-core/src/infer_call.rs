@@ -1,13 +1,13 @@
 //! Typing of calls to built-in and user-defined functions, vector literals, and component access.
 //! Inputs: `&Expr` nodes and their parts; outputs: `Typing` and pushed `Diagnostic`s.
 
-use crate::ast::{Expr, ExprKind, Ident};
+use crate::ast::{Expr, Ident};
 use crate::declarations::unresolved;
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::functions::{lookup, Function, Operator};
 use crate::geometry::Geometry;
-use crate::infer::Inference;
+use crate::infer::{literal_number, Inference};
 use crate::parse_type::MAX_COMPONENTS;
 use crate::types::{Shape, Typing};
 use crate::units::Dimension;
@@ -176,12 +176,9 @@ impl Inference<'_> {
             return Typing::Unknown;
         }
         let shape = if cross { VEC3 } else { Shape::Scalar };
-        match (left_dimension, right_dimension) {
-            (Some(left), Some(right)) => {
-                self.derived(expr, shape, Some(*left), |left| left.checked_mul(*right))
-            }
-            _ => Typing::Tensor(shape, None),
-        }
+        let left = left_dimension.unwrap_or_default();
+        let right = right_dimension.unwrap_or_default();
+        self.derived(expr, shape, Some(left), |left| left.checked_mul(right))
     }
 
     fn expected_vector(&mut self, name: &str, expected: &str, arg: &Expr, ty: Typing) -> Typing {
@@ -241,7 +238,7 @@ impl Inference<'_> {
         let Some((item, length)) = shape.item() else {
             return self.invalid(expr, format!("{ty} has no components"));
         };
-        if let ExprKind::Literal { value, .. } = index.kind {
+        if let Some(value) = literal_number(index) {
             if value.fract() != 0.0 || !(0.0..length as f64).contains(&value) {
                 return self.invalid(expr, format!("{shape} has no component {value}"));
             }

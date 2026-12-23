@@ -21,7 +21,7 @@ impl Parser<'_> {
     }
 
     /// An expression in a block that is itself inside an expression shares the budget of the outer one.
-    fn budgeted(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<Expr>) -> Parsed<Expr> {
+    pub(crate) fn budgeted(&mut self, parse: impl FnOnce(&mut Self) -> Parsed<Expr>) -> Parsed<Expr> {
         if self.expressions == 0 {
             self.nodes = 0;
         }

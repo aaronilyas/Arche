@@ -50,8 +50,8 @@ pub fn system_equations<'a>(
         let rhs = reducer.reduce(&equation.rhs, geometry)?;
         let text = equation.span.slice(source);
         // A reported mismatch can leave a side without counterparts.
-        let texts = component_texts(text, lhs.len());
-        for ((lhs, rhs), text) in lhs.iter().zip(&rhs).zip(texts) {
+        let texts = component_texts(text, lhs.shape);
+        for ((lhs, rhs), text) in lhs.items.iter().zip(&rhs.items).zip(texts) {
             let relation = lower(source, lhs, CmpOp::Eq, rhs)?;
             equations.push(text, relation, equation.span);
         }
@@ -94,11 +94,37 @@ pub fn reduce_constraint<'a>(
     let functions = reducer.context.functions;
     let geometry = Geometry::of_exprs(&sides, None, reducer.scope, functions);
     let mut side = |expr| {
-        let mut components = reducer.reduce(expr, geometry)?.into_iter();
-        // Only comparisons already reported as mismatched have sides without a single component.
-        components.next().ok_or(Halt::Blocked)
+        let mut components = reducer.reduce(expr, geometry)?.items.into_iter();
+        components.next().ok_or(Halt::Irreducible)
     };
     Ok((side(&constraint.lhs)?, side(&constraint.rhs)?))
+}
+
+/// Lowers one undecided constraint on its own when the full system could not be lowered, so that an
+/// obligation is never silently dropped into `Status::Verified`.
+pub fn standalone_obligation<'a>(
+    context: Context<'a>,
+    system: &'a SystemDecl,
+    constraint: &'a Constraint,
+    scope: &'a Scope,
+    unknowns: Vec<String>,
+) -> Outcome<OracleObligation> {
+    let mut reducer = Reducer::new(context, scope);
+    let (lhs, rhs) = reduce_constraint(&mut reducer, constraint)?;
+    let goal = lower(context.source, &lhs, constraint.op, &rhs)?;
+    Ok(OracleObligation {
+        system: system.name.name.clone(),
+        field: system.field.name.clone(),
+        regime: constraint.span.slice(context.source).to_owned(),
+        unknowns,
+        bindings: scope.known(),
+        equations: Vec::new(),
+        goal,
+        assumptions: Vec::new(),
+        kind: constraint.kind,
+        span: system.name.span,
+        regime_span: constraint.span,
+    })
 }
 
 /// The undecided `constraint` of `system` together with everything an oracle may assume.
@@ -140,8 +166,8 @@ fn lower_params<'a>(
         let geometry = Geometry::of_exprs(&[value], ty, reducer.scope, functions);
         let shape = ty.map_or(Shape::Scalar, ValueType::shape);
         let text = format!("{name} = {}", value.span.slice(source));
-        let texts = component_texts(&text, shape.size());
-        let components = reducer.reduce(value, geometry)?;
+        let texts = component_texts(&text, shape);
+        let components = reducer.reduce(value, geometry)?.items;
         let names = shape.component_names(name);
         for ((name, value), text) in names.into_iter().zip(&components).zip(texts) {
             let relation = Relation::define(source, &name, value).map_err(Halt::Invalid)?;
@@ -163,14 +189,17 @@ fn lower_params<'a>(
     Ok((equations, definitions))
 }
 
-/// `text` itself if it is about a scalar, or else once per component: `F = m * a // .x`.
-fn component_texts(text: &str, count: usize) -> Vec<String> {
-    if count == 1 {
+/// `text` itself if it is about a scalar, or else once per component matching `Scope` names:
+/// `F = m * a // .x`, `M = A * B // [0][1]`.
+fn component_texts(text: &str, shape: Shape) -> Vec<String> {
+    if shape == Shape::Scalar {
         return vec![text.to_owned()];
     }
-    let suffixes = Shape::Vector(count).component_names("");
-    let texts = suffixes.iter().map(|suffix| format!("{text} // {suffix}"));
-    texts.collect()
+    shape
+        .component_names("")
+        .into_iter()
+        .map(|suffix| format!("{text} // {suffix}"))
+        .collect()
 }
 
 fn lower(source: &str, lhs: &Expr, op: CmpOp, rhs: &Expr) -> Outcome<Relation> {

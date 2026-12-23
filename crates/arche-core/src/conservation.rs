@@ -1,26 +1,47 @@
 //! The conservation hook: a node carrying the trait `Conserves` claims a balance per conserved dimension.
-//! Inputs: `&NodeDecl`, `&[Port]`, `&[Declared]` conserved quantities; outputs: `Vec<ConservationObligation>`, pushed `Diagnostic`s.
+//! Inputs: `&DiagramDecl`, `&NodeDecl`, `&[Port]`, connected port keys, `&[Declared]`; outputs: `Vec<ConservationObligation>`, pushed `Diagnostic`s.
 
 use crate::ast::{DiagramDecl, Ident, NodeDecl, PortDirection};
 use crate::declarations::Declared;
 use crate::diagnostic::Diagnostic;
-use crate::diagram::{ConservationObligation, Port};
+use crate::diagram::Port;
 use crate::error::ArcheError;
+use crate::span::Span;
 use crate::types::ValueType;
-use std::collections::BTreeMap;
+use crate::units::Dimension;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The trait whose quantities name what a node conserves.
 pub const CONSERVES: &str = "Conserves";
 
+/// A balance that a node claims through the trait `Conserves`: what flows in of one dimension flows out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConservationObligation {
+    pub diagram: String,
+    pub node: String,
+    /// The dimension of every port in the balance; the node's other ports are not conserved.
+    pub dimension: Dimension,
+    /// Input ports as `node.port`, in declaration order.
+    pub inflows: Vec<String>,
+    /// Output ports as `node.port`, in declaration order.
+    pub outflows: Vec<String>,
+    /// `R1.a + R1.b == R1.out`; a side without ports is `0`.
+    pub equation: String,
+    /// The node's name.
+    pub span: Span,
+}
+
 /// The input and output ports of one dimension.
 type Flows = (Vec<String>, Vec<String>);
 
-/// Derives one balance per distinct dimension in `quantities` that `ports` carry, in declaration order.
-/// A claim that yields none is reported at `reference`, the node's mention of the trait.
+/// Derives one balance per distinct dimension in `quantities` that active `ports` carry, in declaration order.
+/// Unconnected `optional` ports carry no flow and are excluded. A claim yielding no balance is reported at `reference`.
 pub fn conserve(
     diagram: &DiagramDecl,
     node: &NodeDecl,
     ports: &[Port],
+    connected: &BTreeSet<(&str, &str)>,
     reference: &Ident,
     quantities: &[Declared],
     diagnostics: &mut Vec<Diagnostic>,
@@ -38,6 +59,11 @@ pub fn conserve(
     }
     let mut flows: BTreeMap<[i8; 7], Flows> = BTreeMap::new();
     for port in ports {
+        let is_connected =
+            connected.contains(&(node.name.name.as_str(), port.decl.name.name.as_str()));
+        if !port.decl.required && !is_connected {
+            continue;
+        }
         let Some(dimension) = port.dimension else {
             // The port could belong to any balance, so none can be stated.
             return Vec::new();

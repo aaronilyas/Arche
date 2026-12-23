@@ -172,19 +172,12 @@ impl Inference<'_> {
         Typing::Unknown
     }
 
-    /// Infers an operand of `*`, `/`, or `^`, where a bare zero is an ordinary dimensionless number:
-    /// leaving it unconstrained would hide the mismatch in `0 * a = b`.
+    /// Infers an operand of `*`, `/`, or `^`, where any unconstrained bare-zero expression is clamped
+    /// to dimensionless: leaving it open would hide mismatches like `(0 + 0) * (1 kg) = 1 m`.
     fn factor(&mut self, expr: &Expr) -> Typing {
-        let mut inner = expr;
-        while let ExprKind::Neg(operand) = &inner.kind {
-            inner = operand;
-        }
-        let ty = self.infer(expr);
-        match (&inner.kind, ty) {
-            (ExprKind::Literal { .. } | ExprKind::Vector(_), Typing::Tensor(shape, None)) => {
-                Typing::Tensor(shape, Some(Dimension::DIMENSIONLESS))
-            }
-            _ => ty,
+        match self.infer(expr) {
+            Typing::Tensor(shape, None) => Typing::Tensor(shape, Some(Dimension::DIMENSIONLESS)),
+            ty => ty,
         }
     }
 
@@ -242,5 +235,18 @@ impl Inference<'_> {
         };
         self.diagnostics.push(Diagnostic::new(error, expr.span));
         Typing::Unknown
+    }
+}
+
+/// The numeric value of a bare unitless literal, allowing unary minus (`-1`, `--1`).
+pub fn literal_number(mut expr: &Expr) -> Option<f64> {
+    let mut sign = 1.0;
+    while let ExprKind::Neg(inner) = &expr.kind {
+        sign = -sign;
+        expr = inner;
+    }
+    match expr.kind {
+        ExprKind::Literal { value, unit: None } => Some(sign * value),
+        _ => None,
     }
 }

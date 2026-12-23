@@ -53,7 +53,7 @@ pub mod verify;
 pub use ast::ConstraintKind;
 pub use checker::{check, CheckOutcome};
 pub use diagnostic::{Diagnostic, Origin};
-pub use diagram::ConservationObligation;
+pub use diagram::{ConservationObligation, DiagramWire};
 pub use error::{ArcheError, ERROR_SCHEMA_VERSION};
 pub use metrics::{error_severity, CategoryMetric, ErrorMetrics};
 pub use parser::{parse, ParseOutcome};
