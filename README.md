@@ -38,11 +38,11 @@ Requires **Rust (stable)** and **Python `>= 3.10`**.
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install -e ".[dev,ml]"   # omit `ml` if you only need verification + SymPy
+.venv/bin/pip install -e ".[dev,ml]"   # numpy/scipy are core deps (verify/certify/sim); `ml` adds torch for DifferentiableSystem, ErrorGatedTrainer & `arche bench`
 .venv/bin/maturin develop              # compiles arche._native and installs the `arche` CLI
 
-cargo test && .venv/bin/pytest         # verify Rust kernel (32 tests) + Python suite (34 tests)
-.venv/bin/arche bench --steps 20       # run multi-domain next-state training benchmark
+cargo test && .venv/bin/pytest         # verify Rust kernel (40 tests) + Python suite (47 tests)
+.venv/bin/arche bench --steps 56       # run 4-domain next-state benchmark (diffusion, thermodynamics, circuits, mechanics)
 ```
 
 `torch` is imported lazily — `import arche` stays fast and works in lightweight verifier workers without loading PyTorch.
@@ -105,14 +105,14 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoModelForCausalLM, AutoTokenizer
 import arche
-from arche import project_spans_to_tokens, score_verification
+from arche import ErrorGatedTrainer, project_spans_to_tokens, score_verification
 
 model_id = "Qwen/Qwen2.5-Coder-1.5B-Instruct"  # any local HF causal LM
 tokenizer = AutoTokenizer.from_pretrained(model_id, use_fast=True)
 model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.bfloat16).cuda()
 optimizer = torch.optim.AdamW(model.parameters(), lr=1e-5)
 
-# Suppose `candidate_src` was sampled from the local model:
+# Suppose `candidate_src` was sampled from the local model (and `baseline_reward` is the group mean reward):
 report = arche.verify(candidate_src)
 signal = score_verification(report, threshold=0.10)  # parses errors -> reward, spans, gate
 
@@ -124,10 +124,16 @@ if signal.should_update:
     logits = model(input_ids=input_ids).logits[:, :-1, :]
     log_probs = F.log_softmax(logits, dim=-1).gather(-1, input_ids[:, 1:, None]).squeeze(-1)
 
-    # Concentrate negative advantage on the exact tokens causing unit/regime failures
-    span_w = torch.tensor(project_spans_to_tokens(signal.span_penalties, offsets), device=logits.device)
+    # Pass `source=candidate_src` so UTF-8 byte spans (`µm`, `°C`) align cleanly with HF character offsets.
+    span_w = torch.tensor(
+        project_spans_to_tokens(signal.span_penalties, offsets, source=candidate_src),
+        device=logits.device,
+    )
     token_w = 0.1 + 0.9 * (span_w / span_w.sum().clamp_min(1e-8)) * len(offsets)
-    advantage = signal.reward  # negative for syntax/unit/regime errors, +1.0 when verified
+    # Never use raw `signal.reward` as a policy-gradient advantage: mild regime/idealization errors
+    # still have positive rewards up to +0.25 and oracle/conservation errors sit in [+0.25, +0.90).
+    # Center against a group baseline (`reward - baseline_reward`) or pass `baseline=None` for `-signal.total_error`.
+    advantage = ErrorGatedTrainer.compute_rl_advantage(signal, baseline=baseline_reward)
     loss = -(advantage * token_w * log_probs.squeeze(0)).mean() * signal.update_scale
 
     optimizer.zero_grad()
@@ -136,7 +142,7 @@ if signal.should_update:
     optimizer.step()
 ```
 
-When you have a repaired target sequence (online SFT / distillation), use `ErrorGatedTrainer.step_code_tokens(logits, target_ids, candidate_src, offsets)` directly — it wraps threshold gating, span weighting, gradient clipping, and optimizer stepping in one call.
+When you have a repaired target sequence (online SFT / distillation), use `ErrorGatedTrainer.step_code_tokens(logits, target_ids, candidate_src, offsets)` directly — it applies span-weighted token-level cross-entropy over aligned `(logits, target_ids, token_offsets)` of equal sequence length, wrapping threshold gating, UTF-8 span projection, gradient clipping, and optimizer stepping in one call.
 
 ---
 
@@ -250,7 +256,7 @@ assert out["value"]["value"] == 25.0  # Joules [L^2 M T^-2]
 arche check stdlib/physics/diffusion.arc [--json] [-I dir]    # static check + error score
 arche certify stdlib/engineering/circuits.arc [--timeout 5.0] # static + SymPy + conservation + SciPy
 arche run stdlib/physics/mechanics.arc kinetic_energy --input "m=2 kg" --input "v=[3,4,0] m/s"
-arche bench --steps 40 --seed 0 [--json]                      # multi-domain RL benchmark
+arche bench --steps 56 --seed 0 [--domains ...] [--json]      # 4-domain next-state benchmark (diffusion, thermodynamics, circuits, mechanics)
 ```
 
 | Module | Contents |

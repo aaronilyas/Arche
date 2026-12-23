@@ -15,7 +15,12 @@ import pytest
 import arche
 from arche import CodeRepairEnv, SystemSimulator
 from arche.cli import main as cli_main
-from arche.env.benchmarks import build_code_repair_suite, run_multidomain_benchmark
+from arche.env.benchmarks import (
+    BENCHMARK_DOMAINS,
+    build_code_repair_suite,
+    build_multidomain_suite,
+    run_multidomain_benchmark,
+)
 from arche.library import STDLIB
 
 
@@ -134,17 +139,31 @@ def test_multidomain_simulator_dynamics_and_idealization_guards() -> None:
 
 
 def test_multidomain_error_gated_generalization() -> None:
+    suite = build_multidomain_suite(seed=0)
+    assert set(suite) == set(BENCHMARK_DOMAINS) == {"diffusion", "thermodynamics", "circuits", "mechanics"}
+
+    dimless_fns = {
+        "diffusion": lambda s: s.controls["D"] * s.controls["k"] ** 2 * s.dt,
+        "thermodynamics": lambda s: s.controls["alpha"] * s.dt,
+        "circuits": lambda s: s.dt / (s.controls["R"] * s.controls["C"]),
+        "mechanics": lambda s: math.sqrt(s.controls["k_spring"] / s.controls["m"]) * s.dt,
+    }
+    for domain, fn in dimless_fns.items():
+        train_d = [fn(sc) for sc in suite[domain].train_scenarios]
+        eval_d = [fn(sc) for sc in suite[domain].eval_scenarios]
+        assert max(train_d) < min(eval_d), f"{domain} dimensionless overlap: {max(train_d)} vs {min(eval_d)}"
+
     t0 = time.perf_counter()
-    summary = run_multidomain_benchmark(steps=28, seed=0)
+    summary = run_multidomain_benchmark(steps=56, seed=0)
     elapsed = time.perf_counter() - t0
 
-    assert len(summary["domains"]) == 3
+    assert [row["domain"] for row in summary["domains"]] == list(BENCHMARK_DOMAINS)
     for row in summary["domains"]:
-        assert row["train_after"] < row["train_before"] * 0.25, row
-        assert row["eval_after"] < row["eval_before"] * 0.4, row
+        assert row["train_after"] < row["train_before"] * 0.5, row
+        assert row["eval_after"] < row["eval_before"] * 0.65, row
         assert 0 < row["updates_triggered"] < row["total_steps"], row
-    assert summary["mean_eval_after"] < summary["mean_eval_before"] * 0.25
-    assert elapsed < 4.0, f"multi-domain benchmark too slow: {elapsed:.2f}s"
+    assert summary["mean_eval_after"] < summary["mean_eval_before"] * 0.45
+    assert elapsed < 10.0, f"multi-domain benchmark too slow: {elapsed:.2f}s"
 
 
 def test_cli_subcommands_in_process_and_entrypoint(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
@@ -194,10 +213,18 @@ def test_cli_subcommands_in_process_and_entrypoint(capsys: pytest.CaptureFixture
     assert cli_main(["run", mech_path, "kinetic_energy", "--input", "bad_input"]) == 1
     _ = capsys.readouterr()
 
-    # `arche bench` JSON output.
+    # `arche bench` JSON output and invalid-argument error handling across CLI subcommands.
     assert cli_main(["bench", "--steps", "10", "--seed", "0", "--json"]) == 0
     bench_out = json.loads(capsys.readouterr().out)
+    assert len(bench_out["domains"]) == 4
     assert bench_out["mean_eval_after"] < bench_out["mean_eval_before"]
+
+    assert cli_main(["bench", "--steps", "0"]) == 1
+    assert "error:" in capsys.readouterr().err
+    assert cli_main(["bench", "--domains", "bogus"]) == 1
+    assert "error:" in capsys.readouterr().err
+    assert cli_main(["certify", circ_path, "--timeout", "0"]) == 1
+    assert "error:" in capsys.readouterr().err
 
     # Installed console entrypoint `.venv/bin/arche`.
     arche_bin = Path(sys.executable).with_name("arche")

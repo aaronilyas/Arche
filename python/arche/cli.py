@@ -154,9 +154,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_bench(args: argparse.Namespace) -> int:
-    from arche.env.benchmarks import run_multidomain_benchmark
+    from arche.env.benchmarks import BENCHMARK_DOMAINS, run_multidomain_benchmark
 
-    summary = run_multidomain_benchmark(steps=args.steps, seed=args.seed)
+    domains = tuple(args.domains) if args.domains is not None else BENCHMARK_DOMAINS
+    summary = run_multidomain_benchmark(steps=args.steps, seed=args.seed, domains=domains)
     if args.json:
         print(json.dumps(summary, indent=2))
         return 0
@@ -212,8 +213,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.set_defaults(func=_cmd_run)
 
     p_bench = sub.add_parser("bench", help="Run the multi-domain next-state error-gated training benchmark.")
-    p_bench.add_argument("--steps", type=int, default=40, help="Training steps per domain (default: 40).")
+    p_bench.add_argument("--steps", type=int, default=56, help="Training steps per domain (default: 56).")
     p_bench.add_argument("--seed", type=int, default=0, help="Deterministic RNG seed (default: 0).")
+    p_bench.add_argument(
+        "--domains",
+        nargs="+",
+        default=None,
+        help="Subset of benchmark domains to run (default: all four).",
+    )
     p_bench.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
     p_bench.set_defaults(func=_cmd_bench)
 
@@ -224,7 +231,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Entrypoint for the `arche` CLI; returns process exit code."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

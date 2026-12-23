@@ -3,7 +3,7 @@
 ## Architecture
 - `crates/arche-core/`: Pure Rust (`#![forbid(unsafe_code)]`). Owns AST, parser, SI units, traits, validity envelopes, and hypergraph validation. Zero Python dependencies.
 - `crates/arche-py/`: Thin PyO3 + Maturin adapter exposing `arche._native`. Zero business logic—only type conversion, GIL release, and error mapping.
-- `python/arche/`: Public Python API, LLM elaborator, scientific oracles (SymPy/SciPy), and structured RL reward formatting.
+- `python/arche/`: Public Python API, scientific oracles (SymPy/conservation/SciPy), differentiable simulator, RL environments & multi-domain benchmarks, error-gated trainer, verification scoring, and CLI.
 - `stdlib/`: Domain modules in `.arc` syntax.
 
 ## Agent-Navigable Code Rules

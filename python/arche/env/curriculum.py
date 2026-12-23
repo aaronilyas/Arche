@@ -15,29 +15,30 @@ Split = Literal["train", "eval"]
 FAULT_KINDS: tuple[str, ...] = ("unit_mismatch", "regime_violation", "idealization_violation")
 _ALL_CATEGORIES: tuple[str, ...] = ("valid", *FAULT_KINDS)
 
-# Strictly disjoint physical parameter ranges between train and held-out eval splits.
+# Strictly disjoint physical parameter ranges AND dimensionless decay D * k^2 * dt between train and eval.
+# Train D*k^2*dt in [0.012, 0.198]; eval D*k^2*dt in [0.358, 1.088]; both satisfy L > 10 nm, c < 50, k*L < 50.
 _PARAM_RANGES: dict[Split, dict[str, tuple[float, float]]] = {
     "train": {
-        "D": (2.0e-10, 9.0e-10),
+        "D": (4.0e-10, 8.0e-10),
         "L": (5.0e-5, 2.0e-4),
         "c": (1.0, 12.0),
         "T": (280.0, 315.0),
-        "k": (8.0e3, 2.5e4),
-        "dt": (0.2, 1.2),
+        "k": (1.0e4, 1.5e4),
+        "dt": (0.3, 1.1),
         "L_small": (1.0e-9, 8.0e-9),
-        "D_neg": (-9.0e-10, -2.0e-10),
+        "D_neg": (-8.0e-10, -4.0e-10),
         "c_high": (60.0, 140.0),
         "kl_high": (65.0, 120.0),
     },
     "eval": {
-        "D": (1.2e-9, 4.5e-9),
+        "D": (1.0e-9, 1.6e-9),
         "L": (2.5e-4, 8.0e-4),
         "c": (15.0, 35.0),
         "T": (320.0, 360.0),
-        "k": (3.0e3, 7.0e3),
-        "dt": (1.5, 4.0),
+        "k": (1.6e4, 2.0e4),
+        "dt": (1.4, 1.7),
         "L_small": (2.0e-10, 9.0e-10),
-        "D_neg": (-4.5e-9, -1.2e-9),
+        "D_neg": (-1.6e-9, -1.0e-9),
         "c_high": (160.0, 320.0),
         "kl_high": (150.0, 300.0),
     },
