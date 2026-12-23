@@ -3,6 +3,8 @@ Inputs: `Code` from `prepare`, `Mapping[str, value]` environment, `Ops`; outputs
 
 from __future__ import annotations
 
+import math
+import operator
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
@@ -34,6 +36,7 @@ class Value(NamedTuple):
     value: Any
     size: Any
     slope: Any = None
+    odd: bool = False
 
 
 @dataclass(frozen=True)
@@ -53,7 +56,9 @@ class Ops:
 
     constant: Callable[[float], Any]
     functions: Mapping[str, Callable[[Any], Any]]
+    mul: Callable[[Any, Any], Any]
     divide: Callable[[Any, Any], Any]
+    power: Callable[[Any, int], Any]
     # The largest magnitude among a result and the sizes of its operands.
     size: Callable[..., Any]
 
@@ -65,45 +70,86 @@ def _numpy_size(value: Any, *sizes: Any) -> Any:
     return largest
 
 
+def _numpy_power(base: Any, exp: int) -> Any:
+    return np.divide(np.float64(1.0), base ** (-exp)) if exp < 0 else base**exp
+
+
 NUMPY = Ops(
     constant=np.float64,
     functions={
         "exp": np.exp, "ln": np.log, "sin": np.sin, "cos": np.cos,
         "tan": np.tan, "tanh": np.tanh, "abs": np.abs, "sqrt": np.sqrt,
     },
+    mul=operator.mul,
     divide=np.divide,
+    power=_numpy_power,
     size=_numpy_size,
 )
 
 
 def torch_ops() -> Ops:
-    """PyTorch operations; outside its domain a function is NaN but passes on a zero gradient, not a NaN."""
+    """PyTorch operations; outside their finite domain they return NaN with exact zero gradient."""
     import torch
 
     def tensor(x: float) -> Any:
         return torch.tensor(x, dtype=torch.float64)
 
-    def guarded(function: Callable[[Any], Any], domain: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    def guarded(
+        function: Callable[[Any], Any], domain: Callable[[Any], Any], fallback: float = 0.0
+    ) -> Callable[[Any], Any]:
         def apply(x: Any) -> Any:
-            inside = domain(x)
-            return torch.where(inside, function(torch.where(inside, x, torch.ones_like(x))), torch.nan)
+            with torch.no_grad():
+                inside = domain(x)
+            return torch.where(inside, function(torch.where(inside, x, fallback)), torch.nan)
 
         return apply
 
+    def mul(left: Any, right: Any) -> Any:
+        with torch.no_grad():
+            ok = torch.isfinite(left) & torch.isfinite(right)
+            ok = ok & torch.isfinite(torch.where(ok, left, 0.0) * torch.where(ok, right, 0.0))
+        return torch.where(ok, torch.where(ok, left, 0.0) * torch.where(ok, right, 0.0), torch.nan)
+
     def divide(left: Any, right: Any) -> Any:
-        defined = right != 0
-        return torch.where(defined, left / torch.where(defined, right, torch.ones_like(right)), torch.nan)
+        with torch.no_grad():
+            ok = torch.isfinite(left) & torch.isfinite(right) & (right != 0)
+            sl, sr = torch.where(ok, left, 0.0), torch.where(ok, right, 1.0)
+            q = sl / sr
+            ok = ok & torch.isfinite(q) & torch.isfinite(1.0 / sr) & torch.isfinite(q / sr)
+        return torch.where(ok, torch.where(ok, left, 0.0) / torch.where(ok, right, 1.0), torch.nan)
+
+    def power(base: Any, exp: int) -> Any:
+        if exp == 0:
+            return torch.ones_like(base)
+        if exp == 1:
+            return base
+        fallback = 1.0 if exp < 0 else 0.0
+        with torch.no_grad():
+            ok = torch.isfinite(base) if exp > 0 else (torch.isfinite(base) & (base != 0))
+            sb = torch.where(ok, base, fallback)
+            ok = ok & torch.isfinite(sb**exp) & torch.isfinite(exp * (sb ** (exp - 1)))
+        return torch.where(ok, torch.where(ok, base, fallback) ** exp, torch.nan)
+
+    def tan_domain(x: Any) -> Any:
+        min_cos = math.sqrt(torch.finfo(x.dtype).tiny) * 2.0
+        return torch.isfinite(x) & (torch.cos(torch.where(torch.isfinite(x), x, 0.0)).abs() > min_cos)
 
     return Ops(
         constant=tensor,
         functions={
-            "exp": torch.exp, "sin": torch.sin, "cos": torch.cos, "tan": torch.tan,
-            "tanh": torch.tanh, "abs": torch.abs,
-            "ln": guarded(torch.log, lambda x: x > 0),
+            "exp": guarded(torch.exp, lambda x: torch.isfinite(x) & (x <= math.log(torch.finfo(x.dtype).max) - 1e-6)),
+            "sin": guarded(torch.sin, torch.isfinite),
+            "cos": guarded(torch.cos, torch.isfinite),
+            "tan": guarded(torch.tan, tan_domain),
+            "tanh": guarded(torch.tanh, torch.isfinite),
+            "abs": guarded(torch.abs, torch.isfinite),
+            "ln": guarded(torch.log, lambda x: torch.isfinite(x) & (x > torch.finfo(x.dtype).tiny), 1.0),
             # The gradient at zero is infinite, so it is cut off there while the value stays zero.
-            "sqrt": lambda x: torch.where(x == 0, 0.0, guarded(torch.sqrt, lambda y: y > 0)(x)),
+            "sqrt": lambda x: torch.where(x == 0, 0.0, guarded(torch.sqrt, lambda y: torch.isfinite(y) & (y > 0), 1.0)(x)),
         },
+        mul=mul,
         divide=divide,
+        power=power,
         size=lambda *_: 0.0,
     )
 
@@ -141,8 +187,13 @@ def evaluate(code: Code, env: Mapping[str, Any], ops: Ops, closure: SpatialClosu
             if found is None and isinstance(argument, Value) and closure.ready(operand.operator, env):
                 if argument.slope is not None:
                     raise Nonlinear(operand.term)
-                result = closure.apply(operand.operator, argument.value, env)
-                found = Value(result, ops.size(result))
+                result = closure.apply(operand.operator, argument.value, env, odd=argument.odd)
+                out_odd = (
+                    (not argument.odd)
+                    if operand.operator == "grad"
+                    else (False if operand.operator in ("div", "curl") else argument.odd)
+                )
+                found = Value(result, ops.size(result), odd=out_odd)
             stack.append(found or Missing(frozenset((operand.term,))))
         elif kind in ("Neg", "Pow", "Call"):
             argument = stack.pop()
@@ -193,17 +244,15 @@ def _lookup(name: str, env: Mapping[str, Any], ops: Ops) -> Value | None:
 
 def _unary(kind: str, operand: Any, x: Value, ops: Ops) -> Value:
     if kind == "Neg":
-        return Value(-x.value, x.size, None if x.slope is None else -x.slope)
+        return Value(-x.value, x.size, None if x.slope is None else -x.slope, x.odd)
     if x.slope is not None and not (kind == "Pow" and operand == 1):
         raise Nonlinear(operand)
     if kind == "Pow":
         if operand == 1:
             return x
-        power = x.value ** abs(operand)
-        if operand < 0:
-            power = ops.divide(ops.constant(1.0), power)
-            return Value(power, ops.size(power))
-        return Value(power, ops.size(power, x.size**operand))
+        power = ops.power(x.value, operand)
+        size = ops.size(power) if operand < 0 else ops.size(power, x.size**operand)
+        return Value(power, size, odd=x.odd and (abs(operand) % 2 == 1))
     if operand not in ops.functions:
         raise ValueError(f"unsupported function `{operand}`")
     result = ops.functions[operand](x.value)
@@ -218,19 +267,20 @@ def _binary(kind: str, left: Value, right: Value, ops: Ops) -> Value:
         if right.slope is not None:
             added = -right.slope if negative else right.slope
             slope = added if slope is None else slope + added
-        return Value(value, ops.size(value, left.size, right.size), slope)
+        return Value(value, ops.size(value, left.size, right.size), slope, left.odd or right.odd)
     if right.slope is not None and (kind == "Div" or left.slope is not None):
         raise Nonlinear(kind)
+    odd = left.odd != right.odd
     if kind == "Div":
         value = ops.divide(left.value, right.value)
         slope = None if left.slope is None else ops.divide(left.slope, right.value)
-        return Value(value, ops.size(value), slope)
+        return Value(value, ops.size(value), slope, odd)
     if kind != "Mul":
         raise ValueError(f"unsupported instruction `{kind}`")
-    value = left.value * right.value
+    value = ops.mul(left.value, right.value)
     slope = None
     if left.slope is not None:
-        slope = left.slope * right.value
+        slope = ops.mul(left.slope, right.value)
     elif right.slope is not None:
-        slope = left.value * right.slope
-    return Value(value, ops.size(value, left.size * right.size), slope)
+        slope = ops.mul(left.value, right.slope)
+    return Value(value, ops.size(value, left.size * right.size), slope, odd)

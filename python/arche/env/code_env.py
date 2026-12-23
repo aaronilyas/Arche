@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from arche._native import verify, verify_batch
-from arche.certification import Certification, certify, certify_batch
+from arche.certification import Certification, SearchPaths, certify, certify_batch
 from arche.env.curriculum import CurriculumGenerator, Scenario
 from arche.scoring import ErrorSignal, score_verification
 
@@ -49,6 +49,7 @@ class CodeRepairEnv:
         weights: Mapping[str, float] | None = None,
         oracle_timeout: float = 5.0,
         curriculum: CurriculumGenerator | None = None,
+        search_paths: SearchPaths = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError(f"max_steps must be >= 1, got {max_steps}")
@@ -56,6 +57,7 @@ class CodeRepairEnv:
         self.threshold = float(threshold)
         self.weights = dict(weights) if weights is not None else None
         self.oracle_timeout = float(oracle_timeout)
+        self.search_paths = tuple(search_paths) if search_paths is not None else None
         self._curriculum = curriculum
         self._step_index = 0
         self._scenario_name: str | None = None
@@ -71,6 +73,7 @@ class CodeRepairEnv:
         scenario: Scenario | str | None = None,
         *,
         certify_oracles: bool = False,
+        search_paths: SearchPaths = None,
     ) -> CodeObservation:
         """Starts a new repair episode from a `Scenario`, raw `.arc` source, or sampled curriculum case."""
         if scenario is None:
@@ -86,7 +89,8 @@ class CodeRepairEnv:
             self._scenario_name = None
 
         self._step_index = 0
-        obs, _ = self._evaluate(source, step_index=0, certify_oracles=certify_oracles)
+        paths = self.search_paths if search_paths is None else search_paths
+        obs, _ = self._evaluate(source, step_index=0, certify_oracles=certify_oracles, search_paths=paths)
         self._current_obs = obs
         return obs
 
@@ -95,14 +99,17 @@ class CodeRepairEnv:
         source_action: str,
         *,
         certify_oracles: bool = False,
+        search_paths: SearchPaths = None,
     ) -> CodeStepResult:
         """Evaluates `source_action`, advances the episode counter, and returns reward + span diagnostics."""
         prev_reward = self._current_obs.error_signal.reward if self._current_obs is not None else None
         self._step_index += 1
+        paths = self.search_paths if search_paths is None else search_paths
         obs, certified = self._evaluate(
             source_action,
             step_index=self._step_index,
             certify_oracles=certify_oracles,
+            search_paths=paths,
         )
         self._current_obs = obs
         return self._pack_result(obs, certified=certified, prev_reward=prev_reward)
@@ -113,6 +120,7 @@ class CodeRepairEnv:
         *,
         certify_oracles: bool = False,
         max_workers: int | None = None,
+        search_paths: SearchPaths = None,
     ) -> list[CodeStepResult]:
         """Evaluates a batch of candidate `.arc` sources in parallel without mutating the episode cursor."""
         source_list = [str(src) for src in sources]
@@ -120,15 +128,18 @@ class CodeRepairEnv:
             return []
         next_step = self._step_index + 1
         prev_reward = self._current_obs.error_signal.reward if self._current_obs is not None else None
+        paths = self.search_paths if search_paths is None else search_paths
 
         if certify_oracles:
-            certs = certify_batch(source_list, timeout=self.oracle_timeout, max_workers=max_workers)
+            certs = certify_batch(
+                source_list, timeout=self.oracle_timeout, max_workers=max_workers, search_paths=paths
+            )
             return [
                 self._result_from_certification(src, cert, next_step, prev_reward)
                 for src, cert in zip(source_list, certs)
             ]
 
-        reports = verify_batch(source_list)
+        reports = verify_batch(source_list, search_paths=paths)
         results: list[CodeStepResult] = []
         for src, report in zip(source_list, reports):
             signal = score_verification(report, threshold=self.threshold, weights=self.weights)
@@ -149,9 +160,10 @@ class CodeRepairEnv:
         *,
         step_index: int,
         certify_oracles: bool,
+        search_paths: SearchPaths = None,
     ) -> tuple[CodeObservation, bool | None]:
         if certify_oracles:
-            cert = certify(source, timeout=self.oracle_timeout)
+            cert = certify(source, timeout=self.oracle_timeout, search_paths=search_paths)
             signal = score_verification(
                 cert.report,
                 cert.certificates,
@@ -170,7 +182,7 @@ class CodeRepairEnv:
             )
             return obs, cert.passed
 
-        report = verify(source)
+        report = verify(source, search_paths=search_paths)
         signal = score_verification(report, threshold=self.threshold, weights=self.weights)
         obs = CodeObservation(
             source=source,

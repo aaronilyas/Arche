@@ -24,8 +24,9 @@ _WAVENUMBER = "wavenumber"
 @dataclass(frozen=True)
 class SpatialClosure:
     """In mode "modal", quantities are amplitudes of one Fourier mode of wavenumber k. Even quantities go as
-    cos(kx) and odd ones, such as fluxes, as -sin(kx). So `grad` is k (even to odd), `div` is -k (odd to
-    even), and `laplacian` is their product -k^2; the sign of a flux's divergence is thereby right.
+    cos(kx) and odd ones, such as fluxes, as -sin(kx). So `grad` maps even -> odd by +k and odd -> even by -k
+    (making `grad(grad(u)) = div(grad(u)) = laplacian(u) = -k^2 * u`), `div` maps odd -> even by -k, and `curl`
+    of a 1D scalar vanishes (`div(curl(u)) = 0`).
 
     In mode "external", every term must be computed by `operators`, given as a value (`"laplacian(c)"`), or
     follow from an equation. `operators` take precedence in both modes."""
@@ -40,16 +41,22 @@ class SpatialClosure:
         """Whether `operator` can be applied to a known argument."""
         if operator in self.operators:
             return True
+        if self.mode == "modal" and operator == "curl":
+            return True
         return self.mode == "modal" and operator in SPATIAL_OPERATORS and self.wavenumber in env
 
-    def apply(self, operator: str, argument: Any, env: Mapping[str, Any]) -> Any:
+    def apply(self, operator: str, argument: Any, env: Mapping[str, Any], *, odd: bool = False) -> Any:
         """Applies an operator that is `ready`."""
         if operator in self.operators:
             return self.operators[operator](argument, env)
+        if operator == "curl":
+            return 0.0 * argument
         k = env[self.wavenumber]
         if operator == "laplacian":
             return -(k * k) * argument
-        return (-k if operator == "div" else k) * argument
+        if operator == "div":
+            return -k * argument
+        return (-k if odd else k) * argument
 
     def default_wavenumber(self, env: Mapping[str, Any]) -> Any:
         """The wavenumber implied by the length scale."""

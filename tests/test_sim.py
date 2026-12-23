@@ -9,7 +9,7 @@ import pytest
 import torch
 
 import arche
-from arche import DifferentiableSystem, SystemSimulator, compile_system
+from arche import CodeRepairEnv, DifferentiableSystem, NextStateEnv, SystemSimulator, compile_system
 
 STDLIB = Path(__file__).parents[1] / "stdlib"
 DIFFUSION = arche.load(STDLIB / "physics/diffusion.arc", STDLIB / "core/traits.arc")
@@ -165,3 +165,105 @@ def test_conservation_residuals_quantify_imbalance() -> None:
     torn = simulator.step({}, controls={**balanced, "junction.i": 4.0}).conservation_residuals
     assert torn == {balance: -1.0, "supply.out == junction.i": 1.0}
     assert simulator.step({}).consequences[0].startswith("conservation_undetermined")
+
+
+def test_autograd_overflow_ne_barrier_conservation_and_dynamic_scales() -> None:
+    # 1. Batched exp overflow: finite element keeps exact gradient, overflow element gets finite 0.0 gradient.
+    exp_src = "field F { c: 1; y: 1; } system S : F { params: y = 1; eq: y = exp(c); }"
+    exp_mod = DifferentiableSystem.from_source(exp_src)
+    c = torch.tensor([2.0, 1000.0], dtype=torch.float64, requires_grad=True)
+    y = torch.tensor([1.0, 1.0], dtype=torch.float64, requires_grad=True)
+    exp_mod({}, {"c": c, "y": y}).equation_loss.backward()
+    assert torch.all(torch.isfinite(c.grad)) and torch.all(torch.isfinite(y.grad))
+    assert c.grad[1].item() == 0.0 and y.grad[1].item() == 0.0
+    c_single = torch.tensor([2.0], dtype=torch.float64, requires_grad=True)
+    exp_mod({}, {"c": c_single, "y": 1.0}).equation_loss.backward()
+    assert c.grad[0].item() == pytest.approx(0.5 * c_single.grad.item(), rel=1e-12) and c.grad[0].item() != 0.0
+
+    # 2. Violated `!=` regime produces positive penalty and usable repulsive gradient even at exact equality.
+    ne_src = "field F { x: 1; regime: x != 2; } system S : F { params: x = 2; }"
+    ne_mod = DifferentiableSystem.from_source(ne_src)
+    x = torch.tensor(2.0, dtype=torch.float64, requires_grad=True)
+    ne_step = ne_mod({}, {"x": x})
+    ne_step.regime_penalty.backward()
+    assert ne_step.regime_penalty.item() > 0.0 and torch.isfinite(x.grad) and x.grad.item() != 0.0
+    assert abs((x.item() - 0.05 * x.grad.item()) - 2.0) > 0.0
+
+    # 3. Conservation penalty with detached denominator drives large negative imbalances toward balance (never -inf).
+    circ = (
+        "trait Conserves { I: A; }\n"
+        "diagram C {\n"
+        "    node s (out: A); node j : Conserves (in i: A, out a: A, out b: A); node l (in a: A, in b: A);\n"
+        "    wire s.out -> j.i; wire j.a -> l.a; wire j.b -> l.b;\n"
+        "}\n"
+    )
+    circ_mod = DifferentiableSystem.from_source(circ)
+    flow = torch.tensor(-100.0, dtype=torch.float64, requires_grad=True)
+    circ_mod({}, {"s.out": 5.0, "j.a": 2.0, "j.b": flow}).conservation_penalty.backward()
+    assert torch.isfinite(flow.grad) and flow.grad.item() < 0.0
+
+    # 4. Dynamic per-call scales keep one DifferentiableSystem equally conditioned across 10 orders of magnitude.
+    diff_mod = DifferentiableSystem.from_source(DIFFUSION, reference={"c": 5.0})
+    exact_factor = math.exp(-D * K**2 * 0.5)
+    loss_small = diff_mod.physics_loss({"c": 1e-5}, {"c": 1.1e-5 * exact_factor}, {"D": D, "k": K}, dt=0.5)
+    loss_large = diff_mod.physics_loss({"c": 1e5}, {"c": 1.1e5 * exact_factor}, {"D": D, "k": K}, dt=0.5)
+    assert loss_small.item() == pytest.approx(loss_large.item(), rel=1e-6) and loss_small.item() > 0.0
+
+
+def test_schedule_degenerate_and_spatial_modal_consistency() -> None:
+    # Degenerate `x - x = 0` must not schedule `x` as NaN; a real equation still determines `x`.
+    degen = "field F { x: m; } system S : F { eq: x - x = 0; }"
+    sched = compile_system(degen).schedule(given=())
+    assert sched.steps == () and len(sched.unresolved) == 1
+
+    # 1D modal closures satisfy div(curl(u)) = 0 and grad(grad(c)) = div(grad(c)) = laplacian(c) = -k^2 * c.
+    modal = (
+        "field F { c: 1; k: 1/m; a: 1/m; b: 1/m^2; g2: 1/m^2; dg: 1/m^2; lp: 1/m^2; }\n"
+        "system S : F {\n"
+        "    params: c = 3, k: 1/m;\n"
+        "    eq: a = curl(c); eq: b = div(curl(c));\n"
+        "    eq: g2 = grad(grad(c)); eq: dg = div(grad(c)); eq: lp = laplacian(c);\n"
+        "}\n"
+    )
+    res = SystemSimulator.from_source(modal).step({}, controls={"k": 4.0})
+    assert res.derived["a"] == 0.0 and res.derived["b"] == 0.0
+    assert res.derived["g2"] == pytest.approx(-48.0)
+    assert res.derived["dg"] == pytest.approx(-48.0) and res.derived["lp"] == pytest.approx(-48.0)
+
+
+def test_scipy_ivp_preserves_oscillator_zero_crossing() -> None:
+    osc = (
+        "field F { x: m; v: m/s; w: 1/s; }\n"
+        "system Osc : F { params: w = 1 Hz; eq: ddt(x) = v; eq: ddt(v) = -w^2 * x; }\n"
+    )
+    sim = SystemSimulator.from_source(osc)
+    # Crosses x = 0 to -5.1e-23, which is inside LSODA atol (1e-22) and must keep its negative sign.
+    crossed = sim.step({"x": 1e-8, "v": -1.0}, dt=1e-8 + 5e-23, method="scipy")
+    assert crossed.valid and crossed.next_state["x"] < 0.0
+    started = sim.step({"x": 0.2, "v": 0.0}, dt=1e-15, method="scipy")
+    assert started.valid and started.next_state["v"] < 0.0
+
+
+def test_custom_search_paths_across_simulators_and_envs(tmp_path: Path) -> None:
+    (tmp_path / "custom").mkdir()
+    (tmp_path / "custom/decay.arc").write_text("field Decay { x: m; r: 1/s; regime: x > 0; }\n", encoding="utf-8")
+    source = "import custom::decay;\nsystem S : Decay { params: x = 2 m, r = 0.5 Hz; eq: ddt(x) = -r * x; }\n"
+    paths = [tmp_path]
+    expected = 2.0 * math.exp(-0.1)
+
+    sim = SystemSimulator.from_source(source, search_paths=paths)
+    step = sim.step({}, dt=0.2)
+    assert step.valid and step.next_state["x"] == pytest.approx(expected, rel=1e-5)
+
+    diff = DifferentiableSystem.from_source(source, search_paths=paths)
+    assert diff({}, dt=0.2).next_state["x"].item() == pytest.approx(expected, rel=1e-5)
+
+    state_env = NextStateEnv.from_source(source, search_paths=paths)
+    assert state_env.step({"x": expected}, dt=0.2).prediction_error < 1e-5
+
+    code_env = CodeRepairEnv(search_paths=paths)
+    obs = code_env.reset(source)
+    assert obs.error_signal.total_error == 0.0
+    assert code_env.step(source).done
+    batch = code_env.step_batch([source], certify_oracles=True)
+    assert len(batch) == 1 and batch[0].info["certified"] is True and batch[0].done

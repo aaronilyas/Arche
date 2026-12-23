@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from arche.sim.eval_ops import NUMPY, Applied, Missing, Nonlinear, Ops, evaluate, solve
+from arche.sim.eval_ops import NUMPY, Applied, Missing, Nonlinear, Ops, Value, evaluate, solve
 from arche.sim.spatial import SPATIAL_OPERATORS, TIME_DERIVATIVE, SpatialClosure
 
 if TYPE_CHECKING:
@@ -67,8 +67,15 @@ def build_schedule(
     are other sources used: the default wavenumber, then equations for an operator term such as `grad(mu)`
     whose argument is unknown, and then optional values."""
     closure = closure.structural()
-    # What matters here is which names are known, not their values.
-    known = {name: np.float64(1.0) for name in given}
+    # Distinct positive probe values avoid accidental cancellation (e.g. a - b = 0) during dependency checks.
+    probe_index = 0
+
+    def next_probe() -> np.float64:
+        nonlocal probe_index
+        probe_index += 1
+        return np.float64(1.0 + 0.137 * probe_index)
+
+    known = {name: next_probe() for name in sorted(given)}
     waiting = [name for name in optional if name not in known]
     pending = list(equations)
     steps: list[Step] = []
@@ -91,9 +98,13 @@ def build_schedule(
             if term.quantities <= known.keys() | set(waiting):
                 return False
         try:
-            return solve(equation.difference, name, known, NUMPY, closure) is not None
+            target = Value(NUMPY.constant(0.0), 0.0, NUMPY.constant(1.0))
+            result = evaluate(equation.difference, {**known, name: target}, NUMPY, closure)
         except Nonlinear:
             return False
+        if isinstance(result, Missing) or result.slope is None:
+            return False
+        return bool(np.all(np.isfinite(result.slope)) and np.all(result.slope != 0.0))
 
     def progress(for_terms: bool) -> bool:
         for equation in pending:
@@ -101,7 +112,7 @@ def build_schedule(
             if not names:
                 residuals.append(equation)
             elif len(names) == 1 and solvable(names[0], equation, for_terms):
-                known[names[0]] = np.float64(1.0)
+                known[names[0]] = next_probe()
                 steps.append(Step(names[0], equation))
             else:
                 continue
@@ -112,7 +123,7 @@ def build_schedule(
     def hold(name: str) -> bool:
         waiting.remove(name)
         if name not in known:
-            known[name] = np.float64(1.0)
+            known[name] = next_probe()
             held.append(name)
         return True
 
@@ -124,7 +135,7 @@ def build_schedule(
                 return hold(name)
         if closure.length not in known:
             return False
-        known[closure.wavenumber] = np.float64(1.0)
+        known[closure.wavenumber] = next_probe()
         steps.append(Step(closure.wavenumber, None))
         return True
 

@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from arche.certification import SearchPaths
 from arche.env.curriculum import Scenario
 from arche.env.state_scoring import (
     judge_snapshot,
@@ -97,10 +98,18 @@ class NextStateEnv:
         states: Sequence[str] = (),
         spatial_mode: SpatialMode = "modal",
         operators: Mapping[str, SpatialOperator] | None = None,
+        search_paths: SearchPaths = None,
         **kwargs: Any,
     ) -> NextStateEnv:
         """Compiles `source` and builds a `NextStateEnv`."""
-        compiled = compile_system(source, system, states=states, spatial_mode=spatial_mode, operators=operators)
+        compiled = compile_system(
+            source,
+            system,
+            states=states,
+            spatial_mode=spatial_mode,
+            operators=operators,
+            search_paths=search_paths,
+        )
         return cls(compiled, **kwargs)
 
     @classmethod

@@ -11,6 +11,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from arche.certification import SearchPaths
 from arche.sim.eval_ops import NUMPY, Missing, evaluate, signed_margin, torch_ops
 from arche.sim.ir import CompiledSystem, SimulationError, compile_system
 from arche.sim.runtime import Binding, State, advance, bind, missing_names
@@ -18,6 +19,8 @@ from arche.sim.spatial import SpatialMode, SpatialOperator
 
 # Loss of an undefined term, e.g. `ln(c)` at c < 0. It has no gradient, so that those of the others stay usable.
 UNDEFINED_LOSS = 1e3
+# Repulsive half-width (in units of constraint scale) for strict inequality `!=` barriers.
+_NE_BAND = 0.1
 
 
 @dataclass(frozen=True)
@@ -39,11 +42,9 @@ class DifferentiableStep:
 class DifferentiableSystem(torch.nn.Module):
     """Advances a compiled system in time like `SystemSimulator`, with gradients.
 
-    Residuals and margins are divided by fixed scales, taken from the system's parameters and overridden by
-    `reference`, which should have a typical value of every state without one. Something whose scale cannot be
-    determined enters the loss in SI units. A violation v costs v + v^2/2 with the barrier "hinge", so that
-    gradient descent crosses the bound rather than creeping up to it, or softplus(sharpness * v) / sharpness
-    with "softplus", which is smooth and also repels from the inside."""
+    Residuals and margins are normalized by detached per-call scales from the active `(state, controls, dt)`
+    (falling back to `reference`/parameter scales when zero or non-finite). A violation v costs v + v^2/2 with
+    barrier "hinge", or softplus(sharpness * v) / sharpness with "softplus"."""
 
     def __init__(
         self,
@@ -71,10 +72,13 @@ class DifferentiableSystem(torch.nn.Module):
         states: Sequence[str] = (),
         spatial_mode: SpatialMode = "modal",
         operators: Mapping[str, SpatialOperator] | None = None,
+        search_paths: SearchPaths = None,
         **options: Any,
     ) -> DifferentiableSystem:
         """Compiles `source`, see `compile_system`; `options` are those of the constructor."""
-        compiled = compile_system(source, system, states=states, spatial_mode=spatial_mode, operators=operators)
+        compiled = compile_system(
+            source, system, states=states, spatial_mode=spatial_mode, operators=operators, search_paths=search_paths
+        )
         return cls(compiled, **options)
 
     def forward(
@@ -85,8 +89,11 @@ class DifferentiableSystem(torch.nn.Module):
         method: str = "rk4",
     ) -> DifferentiableStep:
         """Advances `state` by `dt` seconds with "rk4" or "euler" and judges the state it reaches."""
-        binding = self._bind(state, controls or {})
-        return self._judge(binding, advance(binding.rates, binding.initial, dt, method))
+        controls = controls or {}
+        binding = self._bind(state, controls)
+        reached = advance(binding.rates, binding.initial, dt, method)
+        scales = _call_scales(self.system, self._scales, state, controls, reached)
+        return self._judge(binding, reached, scales)
 
     def physics_loss(
         self,
@@ -104,16 +111,17 @@ class DifferentiableSystem(torch.nn.Module):
         if absent:
             raise SimulationError(f"the prediction lacks the states {', '.join(sorted(absent))}")
         simulated = binding.complete(advance(binding.rates, binding.initial, dt, method))
+        scales = _call_scales(self.system, self._scales, state, controls, simulated)
         loss = self._ops.constant(0.0)
         for name in binding.reported:
             if name in next_state_pred:
-                error = (_tensor(next_state_pred[name]) - simulated[name]) / self._scales.get(name, 1.0)
-                loss = loss + _reduce(error**2)
+                error = (_tensor(next_state_pred[name]) - simulated[name]) / scales.get(name, 1.0)
+                loss = loss + _reduce_sq(error)
 
         reached = {n: v for n, v in next_state_pred.items() if n in binding.initial}
         claimed = {n: v for n, v in next_state_pred.items() if n not in binding.initial and n not in controls}
         judged = self._bind({**state, **reached}, {**controls, **claimed}, overridden=controls)
-        return loss + self._judge(judged, judged.initial).total_physics_loss
+        return loss + self._judge(judged, judged.initial, scales).total_physics_loss
 
     def _bind(
         self, state: Mapping[str, Any], controls: Mapping[str, Any], overridden: Mapping[str, Any] | None = None
@@ -124,7 +132,7 @@ class DifferentiableSystem(torch.nn.Module):
         # Unlike a control, a prediction does not excuse a parameter from its definition.
         return Binding(**{**vars(binding), "pinned": frozenset(overridden)})
 
-    def _judge(self, binding: Binding, reached: State) -> DifferentiableStep:
+    def _judge(self, binding: Binding, reached: State, scales: Mapping[str, float | Tensor]) -> DifferentiableStep:
         env = binding.complete(reached)
         zero = self._ops.constant(0.0)
         undetermined: list[str] = []
@@ -134,23 +142,24 @@ class DifferentiableSystem(torch.nn.Module):
             if isinstance(difference, Missing):
                 undetermined.append(equation.text)
             else:
-                scaled = difference.value / self._scales.get(equation.text, 1.0)
-                equation_loss = equation_loss + _reduce(scaled**2)
+                scaled = difference.value / scales.get(equation.text, 1.0)
+                equation_loss = equation_loss + _reduce_sq(scaled)
         for constraint, left, right in binding.constraints(env):
             if missing_names(left, right):
                 undetermined.append(constraint.text)
                 continue
-            margin = signed_margin(constraint.op, left.value, right.value)
-            penalty = self._penalty(-margin / self._scales.get(constraint.text, 1.0))
-            penalties[constraint.hard] = penalties[constraint.hard] + _reduce(penalty)
+            scale = scales.get(constraint.text, 1.0)
+            violation = (
+                _ne_violation(left.value, right.value, scale)
+                if constraint.op == "Ne"
+                else -signed_margin(constraint.op, left.value, right.value) / scale
+            )
+            penalties[constraint.hard] = penalties[constraint.hard] + self._reduce_penalty(violation)
         for balance, flows in binding.balances(env):
             if isinstance(flows, Missing):
                 undetermined.append(balance.text)
             else:
-                # Relative to the flows themselves, as they have no nominal values.
-                size = sum(flow**2 for flow in flows)
-                nonzero = torch.where(size == 0, torch.ones_like(size), size)
-                conservation = conservation + _reduce(sum(flows) ** 2 / nonzero)
+                conservation = conservation + _conservation_loss(flows)
         return DifferentiableStep(
             next_state={name: env[name] for name in binding.reported},
             derived={step.name: env[step.name] for step in binding.schedule.steps},
@@ -162,39 +171,126 @@ class DifferentiableSystem(torch.nn.Module):
             undetermined=tuple(undetermined),
         )
 
-    def _penalty(self, violation: Tensor) -> Tensor:
+    def _reduce_penalty(self, violation: Tensor) -> Tensor:
+        with torch.no_grad():
+            ok = torch.isfinite(violation)
+            if self.barrier == "hinge":
+                ex = torch.relu(torch.where(ok, violation, 0.0))
+                ok = ok & torch.isfinite(ex + ex * ex / 2)
+        safe = torch.where(ok, violation, 0.0)
         if self.barrier == "softplus":
-            return torch.nn.functional.softplus(violation, beta=self.sharpness)
-        excess = torch.relu(violation)
-        return excess + excess**2 / 2
+            pen = torch.nn.functional.softplus(safe, beta=self.sharpness)
+        else:
+            excess = torch.relu(safe)
+            pen = excess + excess**2 / 2
+        return torch.where(ok & torch.isfinite(pen), pen, UNDEFINED_LOSS).mean()
+
+
+def _ne_violation(left: Tensor, right: Tensor, scale: float | Tensor) -> Tensor:
+    """Repulsive violation for `left != right`, positive inside `_NE_BAND * scale` with non-zero subgradient at 0."""
+    diff = left - right
+    with torch.no_grad():
+        ok = torch.isfinite(diff)
+        direction = torch.where(torch.where(ok, diff, 0.0) < 0, -1.0, 1.0)
+    dist = torch.where(ok, diff, 0.0) * direction
+    return torch.where(ok, 1.0 - dist / (_NE_BAND * scale), torch.nan)
+
+
+def _conservation_loss(flows: Sequence[Tensor]) -> Tensor:
+    """Convex squared flow imbalance normalized by detached flow energy so gradients always balance flows."""
+    total = sum(flows)
+    with torch.no_grad():
+        finite = torch.isfinite(total)
+        max_abs = torch.zeros_like(total)
+        for flow in flows:
+            finite = finite & torch.isfinite(flow)
+            max_abs = torch.maximum(max_abs, torch.where(torch.isfinite(flow), flow.detach().abs(), 0.0))
+        norm = torch.where(max_abs > 0, max_abs, torch.ones_like(max_abs))
+        rel_sq = sum((torch.where(torch.isfinite(flow), flow.detach(), 0.0) / norm) ** 2 for flow in flows)
+        scale = torch.where(max_abs > 0, max_abs * torch.sqrt(rel_sq), torch.ones_like(max_abs))
+        finite = finite & torch.isfinite(scale) & (scale > 0)
+    safe_total = torch.where(finite, total, 0.0)
+    scaled = safe_total / torch.where(finite, scale, 1.0)
+    return _reduce_sq(torch.where(finite, scaled, torch.nan))
+
+
+def _measure_scales(
+    system: CompiledSystem,
+    state: Mapping[str, Any],
+    controls: Mapping[str, Any],
+    reached: Mapping[str, Any] | None = None,
+) -> tuple[dict[str, Any], set[str]]:
+    """Evaluates raw NumPy magnitudes of states, equations, and constraints, plus constant-bound keys."""
+    raw: dict[str, Any] = {}
+    constant_keys: set[str] = set()
+    with np.errstate(all="ignore"):
+        binding = bind(system, state, controls, NUMPY, lambda v: np.asarray(v, dtype=float)[()], strict=False)
+        known = binding.complete(binding.initial)
+        raw.update((name, np.abs(val)) for name, val in known.items())
+        if reached:
+            for name, val in reached.items():
+                mag = np.abs(val)
+                raw[name] = np.maximum(raw[name], mag) if name in raw else mag
+            eval_env = binding.complete({**binding.initial, **{k: v for k, v in reached.items() if k in binding.initial}})
+        else:
+            eval_env = known
+        for equation, difference in binding.equations(eval_env):
+            if not isinstance(difference, Missing):
+                raw[equation.text] = difference.size
+        for constraint, left, right in binding.constraints(eval_env):
+            for code in (constraint.rhs, constraint.lhs):
+                bound = evaluate(code, {}, NUMPY, system.closure)
+                if not isinstance(bound, Missing) and np.all(bound.value != 0):
+                    raw[constraint.text] = np.abs(bound.value)
+                    constant_keys.add(constraint.text)
+                    break
+            else:
+                if not missing_names(left, right):
+                    raw[constraint.text] = np.maximum(left.size, right.size)
+    return raw, constant_keys
+
+
+def _call_scales(
+    system: CompiledSystem,
+    fallback: Mapping[str, float],
+    state: Mapping[str, Any],
+    controls: Mapping[str, Any],
+    reached: Mapping[str, Any] | None = None,
+) -> dict[str, float | Tensor]:
+    """Detached per-call magnitudes from `(state, controls, reached)`, falling back to `fallback` if zero/non-finite."""
+    inputs = (*state.values(), *controls.values())
+    quantize = any(isinstance(v, Tensor) and v.requires_grad for v in inputs)
+    device = next((v.device for v in inputs if isinstance(v, Tensor)), None)
+    to_np = lambda m: {k: (v.detach().cpu().numpy() if isinstance(v, Tensor) else v) for k, v in m.items()}
+    raw, constant_keys = _measure_scales(system, to_np(state), to_np(controls), to_np(reached) if reached else None)
+    scales: dict[str, float | Tensor] = dict(fallback)
+    for name, val in raw.items():
+        base = fallback.get(name, 1.0)
+        arr = np.abs(np.asarray(val, dtype=np.float64))
+        ok = np.isfinite(arr) & (arr > 0)
+        resolved = (
+            np.where(ok, np.exp2(np.floor(np.log2(np.where(ok, arr, 1.0)) + 0.5)), base)
+            if quantize and name not in constant_keys
+            else np.where(ok, arr, base)
+        )
+        scales[name] = float(resolved) if resolved.ndim == 0 else torch.as_tensor(resolved, dtype=torch.float64, device=device)
+    return scales
 
 
 def _reference_scales(system: CompiledSystem, reference: Mapping[str, float]) -> dict[str, float]:
     """Typical magnitudes of states, equations, and constraints, where the known values determine them."""
-    scales: dict[str, Any] = {}
-    with np.errstate(all="ignore"):
-        binding = bind(system, reference, {}, NUMPY, np.float64, strict=False)
-        known = binding.complete(binding.initial)
-        scales.update(known)
-        for equation, difference in binding.equations(known):
-            if not isinstance(difference, Missing):
-                scales[equation.text] = difference.size
-        for constraint, left, right in binding.constraints(known):
-            # A constant bound is a better scale than the actual value, which may be far away from it.
-            for code in (constraint.rhs, constraint.lhs):
-                bound = evaluate(code, {}, NUMPY, system.closure)
-                if not isinstance(bound, Missing) and bound.value != 0:
-                    scales[constraint.text] = bound.value
-                    break
-            else:
-                if not missing_names(left, right):
-                    scales[constraint.text] = np.maximum(left.size, right.size)
-    return {name: abs(float(s)) for name, s in scales.items() if np.isfinite(s) and s != 0}
+    raw, _ = _measure_scales(system, reference, {})
+    return {name: abs(float(s)) for name, s in raw.items() if np.ndim(s) == 0 and np.isfinite(s) and s != 0}
 
 
 def _tensor(value: Any) -> Tensor:
     return value if isinstance(value, Tensor) else torch.as_tensor(value, dtype=torch.float64)
 
 
-def _reduce(loss: Tensor) -> Tensor:
-    return torch.where(torch.isfinite(loss), loss, UNDEFINED_LOSS).mean()
+def _reduce_sq(x: Tensor) -> Tensor:
+    with torch.no_grad():
+        ok = torch.isfinite(x)
+        sx = torch.where(ok, x, 0.0)
+        ok = ok & torch.isfinite(sx * sx) & torch.isfinite(2.0 * sx)
+    safe = torch.where(ok, x, 0.0)
+    return torch.where(ok, safe * safe, UNDEFINED_LOSS).mean()

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from arche._native import verify
+from arche.certification import SearchPaths
 from arche.oracles.conservation_oracle import exclusive_one_to_one, group_diagram_wires
 from arche.sim.eval_ops import Applied, Code, prepare
 from arche.sim.schedule import Schedule, build_schedule
@@ -103,11 +104,12 @@ def compile_system(
     states: Sequence[str] = (),
     spatial_mode: SpatialMode = "modal",
     operators: Mapping[str, SpatialOperator] | None = None,
+    search_paths: SearchPaths = None,
 ) -> CompiledSystem:
     """Compiles the system called `system`, by default the first one, together with the balances of all diagrams;
     if `system` names a diagram, or there are only diagrams, just the balances. `states` are reported in every
     next state even if they have no `ddt`. Raises `SimulationError` for anything but violated regimes."""
-    report = verify(source)
+    report = verify(source, search_paths=search_paths)
     errors = [d["error"]["message"] for d in report["diagnostics"] if d["error"]["kind"] not in _SIMULABLE]
     if errors:
         raise SimulationError("cannot simulate an invalid program: " + "; ".join(errors))

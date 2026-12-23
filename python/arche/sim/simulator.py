@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 
+from arche.certification import SearchPaths
 from arche.sim.eval_ops import NUMPY, Missing, judge
 from arche.sim.ir import CompiledSystem, compile_system
 from arche.sim.runtime import Binding, State, advance, bind, missing_names
@@ -59,9 +60,19 @@ class SystemSimulator:
         states: Sequence[str] = (),
         spatial_mode: SpatialMode = "modal",
         operators: Mapping[str, SpatialOperator] | None = None,
+        search_paths: SearchPaths = None,
     ) -> SystemSimulator:
         """Compiles `source`; see `compile_system`."""
-        return cls(compile_system(source, system, states=states, spatial_mode=spatial_mode, operators=operators))
+        return cls(
+            compile_system(
+                source,
+                system,
+                states=states,
+                spatial_mode=spatial_mode,
+                operators=operators,
+                search_paths=search_paths,
+            )
+        )
 
     def step(
         self,
@@ -163,8 +174,14 @@ def _solve_ivp(binding: Binding, dt: float, _: str) -> tuple[State, list[str]]:
     except _Diverged:
         return start, [_diverged(binding)]
     y1 = solution.y[:, -1]
-    # Below the tolerance the sign is noise: a decayed quantity must not turn negative and leave its regime.
-    end = unpack(np.where(np.abs(y1) <= atol, np.copysign(y1, y0), y1))
+    try:
+        end_rates = rates(dt, y1)
+    except _Diverged:
+        end_rates = np.zeros_like(y1)
+    # Suppress tiny sign-flip noise only for asymptotically decayed quantities whose rate opposes crossing zero;
+    # genuine zero-crossings keep their negative/positive sign.
+    decayed = (y0 != 0) & (y1 * y0 < 0) & (np.abs(y1) <= atol) & (end_rates * y0 >= 0)
+    end = unpack(np.where(decayed, np.copysign(y1, y0), y1))
     if not (solution.success and _finite(end)):
         return start, [f"{_diverged(binding)} ({solution.message})"]
     return end, []
