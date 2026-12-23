@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from arche._native import verify
-from arche.oracles.conservation_oracle import _exclusive_one_to_one, _extract_diagram_wires
+from arche.oracles.conservation_oracle import exclusive_one_to_one, group_diagram_wires
 from arche.sim.eval_ops import Applied, Code, prepare
 from arche.sim.schedule import Schedule, build_schedule
 from arche.sim.spatial import TIME_DERIVATIVE, SpatialClosure, SpatialMode, SpatialOperator, build_closure
@@ -135,7 +135,7 @@ def compile_system(
     bound = raw.get("bindings", {})
     dimensions = {**raw.get("symbolic", {}), **{name: q["dimension"] for name, q in bound.items()}}
     closure = build_closure(spatial_mode, dimensions, operators)
-    balances = _balances(source, obligations)
+    balances = _balances(report.get("diagram_wires", ()), obligations)
     ports = {name for b in balances for flow in (*b.inflows, *b.outflows) for name in flow}
     names = frozenset((*dimensions, *terms, *ports, closure.wavenumber))
     unknown = set(states) - names
@@ -192,15 +192,17 @@ def _dynamic(equations: Sequence[Equation]) -> tuple[str, ...]:
     return tuple(dynamic)
 
 
-def _balances(source: str, obligations: Sequence[Mapping[str, Any]]) -> tuple[Balance, ...]:
+def _balances(
+    diagram_wires: Sequence[Mapping[str, Any]], obligations: Sequence[Mapping[str, Any]]
+) -> tuple[Balance, ...]:
     if not obligations:
         return ()
     claimed: list[tuple[str, Balance]] = []
     links: list[tuple[str, Balance]] = []
-    wires = _extract_diagram_wires(source)
+    wires = group_diagram_wires(diagram_wires)
     for diagram in dict.fromkeys(entry["diagram"] for entry in obligations):
         # Only a wire joining exactly two ports carries the same flow at both ends.
-        joined = _exclusive_one_to_one(wires.get(diagram, ()))
+        joined = exclusive_one_to_one(wires.get(diagram, ()))
         peers = {a: b for pair in joined for a, b in (pair, pair[::-1])}
 
         def flow(port: str, *others: str) -> tuple[str, ...]:

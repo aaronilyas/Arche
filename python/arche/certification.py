@@ -10,8 +10,8 @@ from typing import Any
 
 from arche._native import verify, verify_batch
 from arche.oracles.conservation_oracle import discharge_conservation
-from arche.oracles.scipy_oracle import check_numerical_consistency
-from arche.oracles.sympy_oracle import Certificate, discharge_batch
+from arche.oracles.scipy_oracle import fast_check_consistency
+from arche.oracles.sympy_oracle import Certificate, discharge_mixed_batch
 
 SearchPaths = Sequence[str | os.PathLike[str]] | None
 
@@ -30,6 +30,20 @@ class Certification:
     consistency_certificates: tuple[Certificate, ...] = ()
 
 
+def _prepare_consistency(
+    sys_eqs: Sequence[Mapping[str, Any]],
+) -> tuple[list[Certificate | None], list[tuple[int, Mapping[str, Any]]]]:
+    """Evaluates trivial/concrete systems in-process and queues symbolic ones for worker isolation."""
+    results: list[Certificate | None] = []
+    deferred: list[tuple[int, Mapping[str, Any]]] = []
+    for idx, sys_eq in enumerate(sys_eqs):
+        fast = fast_check_consistency(sys_eq)
+        results.append(fast)
+        if fast is None:
+            deferred.append((idx, sys_eq))
+    return results, deferred
+
+
 def certify(
     source: str,
     timeout: float = 5.0,
@@ -39,15 +53,30 @@ def certify(
     search_paths: SearchPaths = None,
 ) -> Certification:
     """Verifies `source` and discharges regime, conservation, and equation-consistency obligations."""
+    if not timeout > 0:
+        raise ValueError(f"timeout must be positive, found {timeout}")
+    if max_workers is not None and max_workers < 1:
+        raise ValueError(f"max_workers must be >= 1, found {max_workers}")
     report = verify(source, search_paths=search_paths)
     if report["status"] == "Rejected":
         return Certification(False, report, (), (), ())
-    certificates = discharge_batch(report["obligations"], timeout=timeout, max_workers=max_workers)
+
+    obligations = report["obligations"]
+    eq_slots, deferred_eqs = _prepare_consistency(report.get("system_equations", ()))
+    requests: list[tuple[str, Mapping[str, Any]]] = [
+        *[("obligation", ob) for ob in obligations],
+        *[("consistency", sys_eq) for _, sys_eq in deferred_eqs],
+    ]
+    dispatched = discharge_mixed_batch(requests, timeout=timeout, max_workers=max_workers)
+    certificates = dispatched[: len(obligations)]
+    for (slot_idx, _), cert in zip(deferred_eqs, dispatched[len(obligations) :]):
+        eq_slots[slot_idx] = cert
+    consistency_certs = tuple(cert for cert in eq_slots if cert is not None)
+
     conservation_certs = discharge_conservation(
-        report["conservation"], source=source, system_bindings=system_bindings
-    )
-    consistency_certs = tuple(
-        check_numerical_consistency(sys_eq) for sys_eq in report.get("system_equations", ())
+        report["conservation"],
+        diagram_wires=report.get("diagram_wires", ()),
+        system_bindings=system_bindings,
     )
     passed = (
         all(c.passed for c in certificates)
@@ -74,27 +103,37 @@ def certify_batch(
 
     source_list = list(sources)
     reports = verify_batch(source_list, search_paths=search_paths)
-    flat_obligations: list[dict[str, Any]] = []
-    slices: list[tuple[int, int] | None] = []
+    flat_requests: list[tuple[str, Mapping[str, Any]]] = []
+    plan: list[tuple[int, int, list[Certificate | None], list[tuple[int, int]]] | None] = []
     for report in reports:
         if report["status"] == "Rejected":
-            slices.append(None)
+            plan.append(None)
             continue
-        start = len(flat_obligations)
-        flat_obligations.extend(report["obligations"])
-        slices.append((start, len(flat_obligations)))
+        ob_start = len(flat_requests)
+        for ob in report["obligations"]:
+            flat_requests.append(("obligation", ob))
+        ob_end = len(flat_requests)
+        eq_slots, deferred_eqs = _prepare_consistency(report.get("system_equations", ()))
+        eq_positions: list[tuple[int, int]] = []
+        for slot_idx, sys_eq in deferred_eqs:
+            eq_positions.append((slot_idx, len(flat_requests)))
+            flat_requests.append(("consistency", sys_eq))
+        plan.append((ob_start, ob_end, eq_slots, eq_positions))
 
-    all_certs = discharge_batch(flat_obligations, timeout=timeout, max_workers=max_workers)
+    all_certs = discharge_mixed_batch(flat_requests, timeout=timeout, max_workers=max_workers)
     results: list[Certification] = []
-    for src, report, span_slice in zip(source_list, reports, slices):
-        if span_slice is None:
+    for report, entry in zip(reports, plan):
+        if entry is None:
             results.append(Certification(False, report, (), (), ()))
             continue
-        start, end = span_slice
-        certs = all_certs[start:end]
-        cons_certs = discharge_conservation(report["conservation"], source=src)
-        eq_certs = tuple(
-            check_numerical_consistency(sys_eq) for sys_eq in report.get("system_equations", ())
+        ob_start, ob_end, eq_slots, eq_positions = entry
+        certs = all_certs[ob_start:ob_end]
+        for slot_idx, req_idx in eq_positions:
+            eq_slots[slot_idx] = all_certs[req_idx]
+        eq_certs = tuple(cert for cert in eq_slots if cert is not None)
+        cons_certs = discharge_conservation(
+            report["conservation"],
+            diagram_wires=report.get("diagram_wires", ()),
         )
         passed = (
             all(c.passed for c in certs)

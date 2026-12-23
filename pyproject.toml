@@ -7,11 +7,11 @@ name = "arche"
 dynamic = ["version"]
 description = "Arche hybrid Rust/Python dimensional analysis engine"
 requires-python = ">=3.10"
-dependencies = ["sympy>=1.13"]
+dependencies = ["sympy>=1.13", "numpy>=2.0", "scipy>=1.14"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "maturin>=1.7,<2.0"]
-ml = ["numpy>=2.0", "scipy>=1.14", "torch>=2.4"]
+ml = ["torch>=2.4"]
 
 [project.scripts]
 arche = "arche.cli:main"

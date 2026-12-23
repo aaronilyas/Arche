@@ -90,9 +90,15 @@ def _apply(name: str, argument: Expr) -> Term:
     if name not in _FUNCTIONS:
         raise Undecided(f"unsupported function `{name}`")
     if name == "sqrt":
-        _require(positive(argument, strict=False), argument, "is non-negative")
+        proven = positive(argument, strict=False)
+        if not proven and positive(-argument, strict=True):
+            raise Undefined(f"undefined operation: `{_shorten(argument)}` is never non-negative")
+        _require(proven, argument, "is non-negative")
     elif name == "ln":
-        _require(positive(argument, strict=True), argument, "is positive")
+        proven = positive(argument, strict=True)
+        if not proven and positive(-argument, strict=False):
+            raise Undefined(f"undefined operation: `{_shorten(argument)}` is never positive")
+        _require(proven, argument, "is positive")
     elif name == "tan":
         _require(nonzero(cos(argument)), cos(argument), "is nonzero")
     value = _FUNCTIONS[name](argument)
