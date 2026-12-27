@@ -1,0 +1,132 @@
+{
+  "domain": "chemistry",
+  "subdomain": "kinetics_reaction_networks",
+  "cases": [
+    {
+      "id": "chemistry.kinetics_reaction_networks.first_order_decay_ode",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "simulate",
+      "premises": [
+        "Unimolecular first-order decay A -> P obeys dc_A/dt = -k * c_A with Arrhenius k = A_freq * exp(-Ea/(R*T)).",
+        "At A_freq = 1e6 1/s, Ea = 45 kJ/mol, T = 350 K, k = 0.19242562 1/s.",
+        "Over 5 s from c_A(0) = 2.0 mol/m^3, analytical c_A(5) = 2 * exp(-5*k) = 0.764245 mol/m^3."
+      ],
+      "argument_or_model": "field FirstOrderKinetics {\n    c_A: mol/m^3;\n    c_P: mol/m^3;\n    c_tot: mol/m^3;\n    A_freq: 1/s;\n    Ea: J/mol;\n    R: J/(mol*K);\n    T: K;\n    k: 1/s;\n    r: mol/(m^3*s);\n    regime: T > 0;\n    regime: k > 0;\n    regime: c_A > 0;\n    regime: c_P >= 0;\n}\nsystem IsothermalDecay : FirstOrderKinetics {\n    params: A_freq = 1e6 s^-1, Ea = 45 kJ/mol, R = 8.314462618 J/(mol*K), T = 350 K, c_tot = 2.0 mol/m^3, k = A_freq * exp(-Ea / (R * T));\n    eq: ddt(c_A) = -k * c_A;\n    eq: ddt(c_P) = k * c_A;\n    eq: r = k * c_A;\n    eq: c_A + c_P = c_tot;\n}",
+      "sim_config": {
+        "system": "IsothermalDecay",
+        "state": {"c_A": 2.0, "c_P": 0.0},
+        "steps": 25,
+        "dt": 0.2,
+        "method": "rk4",
+        "observable_key": "c_A",
+        "expected_value": 0.764245,
+        "rtol": 1e-3
+      },
+      "non_vacuity_perturbation": "field FirstOrderKinetics {\n    c_A: mol/m^3;\n    c_P: mol/m^3;\n    c_tot: mol/m^3;\n    A_freq: 1/s;\n    Ea: J/mol;\n    R: J/(mol*K);\n    T: K;\n    k: 1/s;\n    r: mol/(m^3*s);\n    regime: T > 0;\n    regime: k > 0;\n    regime: c_A > 0;\n    regime: c_P >= 0;\n}\nsystem IsothermalDecay : FirstOrderKinetics {\n    params: A_freq = 1e6 s^-1, Ea = 45 kJ/mol, R = 8.314462618 J/(mol*K), T = 350 K, c_tot = 2.0 mol/m^3, k = A_freq * exp(-Ea / (R * T));\n    eq: ddt(c_A) = k * c_A;\n    eq: ddt(c_P) = k * c_A;\n    eq: r = k * c_A;\n    eq: c_A + c_P = c_tot;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping dc_A/dt = -k*c_A to +k*c_A breaks closed-batch mass balance c_A + c_P = c_tot, triggering equation_violated in Arche's simulator."
+    },
+    {
+      "id": "chemistry.kinetics_reaction_networks.arrhenius_low_temp_regime",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Classical over-barrier Arrhenius kinetics assumes thermal activation dominates over quantum tunneling.",
+        "Idealization requires T > 150 K for H-transfer reactions.",
+        "Evaluating the Arrhenius model at cryogenic T = 50 K violates the classical idealization."
+      ],
+      "argument_or_model": "field ClassicalArrhenius {\n    A_freq: 1/s;\n    Ea: J/mol;\n    R: J/(mol*K);\n    T: K;\n    k: 1/s;\n    regime: T > 0;\n    regime: k > 0;\n    assume: T > 150 K;\n}\nsystem CryogenicHydrogenTransfer : ClassicalArrhenius {\n    params: A_freq = 1e12 s^-1, Ea = 30 kJ/mol, R = 8.314462618 J/(mol*K), T = 50 K, k = A_freq * exp(-Ea / (R * T));\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Raising T to 300 K satisfies assume: T > 150 K and flips the verdict to ACCEPT."
+    },
+    {
+      "id": "chemistry.kinetics_reaction_networks.cstr_molar_flow_leak",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "reaction_graph",
+      "check_mode": "static",
+      "premises": [
+        "Non-reactive feed mixer and splitter conserve total molar flow (MolarFlow) across all nodes.",
+        "All ports have matching MolarFlow dimensions, so static unit checking passes.",
+        "Supplied outlet flows (4.0 + 2.5 = 6.5 mol/s) exceed feed flows (3.0 + 2.0 = 5.0 mol/s)."
+      ],
+      "argument_or_model": "trait Conserves {\n    F_mol: mol/s;\n}\ndiagram FeedNetwork {\n    node Supply (out a: MolarFlow, out b: MolarFlow);\n    node Mixer : Conserves (in feed_a: MolarFlow, in feed_b: MolarFlow, out mixed: MolarFlow);\n    node Splitter : Conserves (in inlet: MolarFlow, out stream_1: MolarFlow, out purge: MolarFlow);\n    node Drain (in s1: MolarFlow, in p: MolarFlow);\n    wire Supply.a -> Mixer.feed_a;\n    wire Supply.b -> Mixer.feed_b;\n    wire Mixer.mixed -> Splitter.inlet;\n    wire Splitter.stream_1 -> Drain.s1;\n    wire Splitter.purge -> Drain.p;\n}",
+      "system_bindings": {
+        "Mixer.feed_a": 3.0,
+        "Mixer.feed_b": 2.0,
+        "Splitter.stream_1": 4.0,
+        "Splitter.purge": 2.5
+      },
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "conservation_violation",
+      "non_vacuity_note": "Correcting Splitter.purge to 1.0 mol/s restores molar flow balance (5.0 = 4.0 + 1.0) and passes."
+    },
+    {
+      "id": "chemistry.kinetics_reaction_networks.second_order_rate_unit_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Bimolecular elementary rate law r = k2 * c_A * c_B.",
+        "Unit rescaling from m^3/(mol*s) and mol/m^3 to L/(mol*s) and mmol/L preserves SI reaction rate."
+      ],
+      "argument_or_model": "fn bimolecular_rate(k2: m^3/(mol*s), c_A: mol/m^3, c_B: mol/m^3) -> mol/(m^3*s) {\n    k2 * c_A * c_B\n}",
+      "runtime_call": {
+        "entry": "bimolecular_rate",
+        "inputs": {
+          "k2": {"value": 0.05, "unit": "m^3/(mol*s)"},
+          "c_A": {"value": 2.0, "unit": "mol/m^3"},
+          "c_B": {"value": 3.0, "unit": "mol/m^3"}
+        },
+        "expected_value": 0.3,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn second_order_law(rate_const: L/(mol*s), conc_b: mmol/L, conc_a: mmol/L) -> mol/(m^3*s) {\n    conc_b * rate_const * conc_a\n}",
+      "equivalent_runtime_call": {
+        "entry": "second_order_law",
+        "inputs": {
+          "rate_const": {"value": 50.0, "unit": "L/(mol*s)"},
+          "conc_b": {"value": 3.0, "unit": "mmol/L"},
+          "conc_a": {"value": 2.0, "unit": "mmol/L"}
+        },
+        "expected_value": 0.3,
+        "rtol": 1e-6
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both SI and laboratory-unit commuted forms evaluate identically to 0.3 mol/(m^3*s) with identical dimension."
+    },
+    {
+      "id": "chemistry.kinetics_reaction_networks.wegscheider_detailed_balance_cycle",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["reaction_stoichiometry"],
+      "formalism": "reaction_graph",
+      "premises": [
+        "Closed reversible isomerization triangle A <-> B <-> C <-> A at thermal equilibrium.",
+        "Microscopic reversibility imposes Wegscheider's cycle constraint k1*k2*k3 = km1*km2*km3.",
+        "Assigned rates (k1=2, k2=2, k3=1; km1=1, km2=1, km3=1) give cycle ratio 4 != 1, violating detailed balance."
+      ],
+      "argument_or_model": "// Frontier specification: reaction network detailed balance\n// Reactions: A <-> B (k1=2, km1=1), B <-> C (k2=2, km2=1), C <-> A (k3=1, km3=1)\n// Cycle ker(S) vector c = (1, 1, 1) requires prod_r (k_r / k_{-r})^{c_r} = 1; actual = 4.",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Setting km3 = 4 restores k1*k2*k3 = km1*km2*km3 = 4 and eliminates the equilibrium cycle flux."
+    }
+  ]
+}

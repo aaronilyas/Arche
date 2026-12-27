@@ -1,0 +1,136 @@
+{
+  "domain": "chemistry",
+  "subdomain": "electrochemistry_analytical",
+  "cases": [
+    {
+      "id": "chemistry.electrochemistry_analytical.faraday_coulometric_depletion_ode",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "simulate",
+      "premises": [
+        "Galvanostatic 2-electron cathodic reduction in a V_cell = 0.1 L cell at constant current I = 0.096485 A.",
+        "Faraday's law gives dc_ox/dt = -I / (n_e * F_c * V_cell) = -0.005 mol/(m^3*s) and dQ_pass/dt = I.",
+        "Starting from c_ox(0) = 0.1 mol/m^3 (0.1 mM), after 10 s c_ox(10) = 0.05 mol/m^3 remains strictly positive."
+      ],
+      "argument_or_model": "field FaradayElectrolysis {\n    c_ox: mol/m^3;\n    Q_pass: C;\n    I: A;\n    n_e: 1;\n    F_c: C/mol;\n    V_cell: m^3;\n    n_dep: mol;\n    regime: c_ox > 0;\n    regime: I > 0;\n    regime: Q_pass >= 0;\n}\nsystem GalvanostaticCell : FaradayElectrolysis {\n    params: I = 0.096485 A, n_e = 2, F_c = 96485.33212 C/mol, V_cell = 0.1 L;\n    eq: ddt(c_ox) = -I / (n_e * F_c * V_cell);\n    eq: ddt(Q_pass) = I;\n    eq: n_dep = Q_pass / (n_e * F_c);\n}",
+      "sim_config": {
+        "system": "GalvanostaticCell",
+        "state": {"c_ox": 0.1, "Q_pass": 0.0},
+        "steps": 10,
+        "dt": 1.0,
+        "method": "rk4",
+        "observable_key": "c_ox",
+        "expected_value": 0.050000172,
+        "rtol": 1e-3
+      },
+      "perturbation_sim_config": {
+        "system": "GalvanostaticCell",
+        "state": {"c_ox": 0.1, "Q_pass": 0.0},
+        "steps": 25,
+        "dt": 1.0,
+        "method": "rk4",
+        "observable_key": "c_ox"
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Extending galvanostatic electrolysis to 25 s over-depletes the cell past c_ox = 0, triggering regime_violation."
+    },
+    {
+      "id": "chemistry.electrochemistry_analytical.ionic_strength_positivity_symbolic",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Electrolyte ionic strength I_ion = 0.5 * (c_cat * z_cat^2 + c_an * z_an^2) governs Debye-Huckel activity.",
+        "With positive electrolyte concentrations c_cat, c_an > 0, ionic strength satisfies I_ion >= 0 for all real ionic charges z_cat, z_an."
+      ],
+      "argument_or_model": "field ElectrolyteIonicStrength {\n    c_cat: mol/m^3;\n    c_an: mol/m^3;\n    z_cat: 1;\n    z_an: 1;\n    I_ion: mol/m^3;\n    regime: c_cat > 0;\n    regime: c_an > 0;\n    regime: I_ion >= 0;\n}\nsystem AqueousSalt : ElectrolyteIonicStrength {\n    params: c_cat = 100 mol/m^3, c_an = 100 mol/m^3, z_cat: 1, z_an: 1, I_ion = 0.5 * (c_cat * z_cat^2 + c_an * z_an^2);\n}",
+      "non_vacuity_perturbation": "field ElectrolyteIonicStrength {\n    c_cat: mol/m^3;\n    c_an: mol/m^3;\n    z_cat: 1;\n    z_an: 1;\n    I_ion: mol/m^3;\n    regime: c_cat > 0;\n    regime: c_an > 0;\n    regime: I_ion >= 0;\n}\nsystem AqueousSalt : ElectrolyteIonicStrength {\n    params: c_cat = 100 mol/m^3, c_an = 100 mol/m^3, z_cat: 1, z_an: 1, I_ion = 0.5 * (c_cat * z_cat^2 - c_an * z_an^2);\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Subtracting the anion charge-squared term instead of adding it makes I_ion negative when |z_an| > |z_cat|, flipping ACCEPT to REJECT."
+    },
+    {
+      "id": "chemistry.electrochemistry_analytical.beer_lambert_high_absorbance_regime",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Spectrophotometric Beer-Lambert law A_abs = eps * path_l * c is linear only at moderate absorbance.",
+        "Detector stray-light and solute interaction idealization requires A_abs < 2.0 (< 1% transmittance ceiling).",
+        "An optically dense sample with A_abs = 3.5 violates the linear analytical idealization."
+      ],
+      "argument_or_model": "field BeerLambert {\n    eps: m^2/mol;\n    path_l: m;\n    c: mol/m^3;\n    A_abs: 1;\n    regime: eps > 0;\n    regime: path_l > 0;\n    regime: c > 0;\n    assume: A_abs < 2;\n}\nsystem DenseCuvette : BeerLambert {\n    params: eps = 700 m^2/mol, path_l = 1 cm, c = 0.5 mol/m^3, A_abs = eps * path_l * c;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Diluting the analyte to c = 0.1 mol/m^3 brings A_abs = 0.7 < 2 and satisfies the linear regime."
+    },
+    {
+      "id": "chemistry.electrochemistry_analytical.nernst_sign_inversion",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Daniell cell (E0 = 1.10 V, n_e = 2) across the entire product-rich regime ln_Q = 1 + u^2 > 0 (Q > e).",
+        "Thermodynamics requires cell potential E < E0 for all real u when products exceed equilibrium.",
+        "Adversarial Nernst sign error E = E0 + (R*T/(n_e*F_c))*ln_Q is dimensionally valid but predicts E > E0 for every u."
+      ],
+      "argument_or_model": "field NernstCell {\n    E0: V;\n    E: V;\n    R: J/(mol*K);\n    T: K;\n    n_e: 1;\n    F_c: C/mol;\n    u: 1;\n    ln_Q: 1;\n    regime: T > 0;\n    regime: ln_Q > 0;\n    regime: E < E0;\n}\nsystem InvertedNernstSign : NernstCell {\n    params: E0 = 1.10 V, R = 8.314462618 J/(mol*K), T = 298.15 K, n_e = 2, F_c = 96485.33212 C/mol, u: 1, ln_Q = 1 + u^2, E: V;\n    eq: E = E0 + (R * T / (n_e * F_c)) * ln_Q;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Correcting to eq: E = E0 - (R*T/(n_e*F_c))*ln_Q proves E < E0 symbolically for all real u."
+    },
+    {
+      "id": "chemistry.electrochemistry_analytical.nernst_potential_unit_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Nernst equation E = E0 - (R*T/(n_e*F_c))*ln(Q) equals E0 + (R*T/(n_e*F_c))*ln(1/Q).",
+        "Rescaling E0 from 1.10 V to 1100 mV under the reciprocal-log rearrangement must preserve SI voltage."
+      ],
+      "argument_or_model": "fn nernst_voltage(E0: V, T: K, n_e: 1, Q: 1) -> V {\n    let R = 8.314462618 J/(mol*K);\n    let F_c = 96485.33212 C/mol;\n    E0 - (R * T / (n_e * F_c)) * ln(Q)\n}",
+      "runtime_call": {
+        "entry": "nernst_voltage",
+        "inputs": {
+          "E0": {"value": 1.10, "unit": "V"},
+          "T": {"value": 298.15, "unit": "K"},
+          "n_e": 2.0,
+          "Q": 10.0
+        },
+        "expected_value": 1.0704207,
+        "rtol": 1e-5
+      },
+      "equivalent_variant": "fn nernst_reciprocal_mv(std_emf: mV, temp: K, z_elec: 1, quotient: 1) -> mV {\n    let R = 8.314462618 J/(mol*K);\n    let F_c = 96485.33212 C/mol;\n    std_emf + (R * temp / (z_elec * F_c)) * ln(1 / quotient)\n}",
+      "equivalent_runtime_call": {
+        "entry": "nernst_reciprocal_mv",
+        "inputs": {
+          "std_emf": {"value": 1100.0, "unit": "mV"},
+          "temp": {"value": 298.15, "unit": "K"},
+          "z_elec": 2.0,
+          "quotient": 10.0
+        },
+        "expected_value": 1.0704207,
+        "rtol": 1e-5
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both V/-ln(Q) and mV/+ln(1/Q) variants evaluate to identical SI voltage 1.0704207 V and dimension."
+    }
+  ]
+}

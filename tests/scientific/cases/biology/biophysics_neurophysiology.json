@@ -1,0 +1,131 @@
+{
+  "domain": "biology",
+  "subdomain": "biophysics_neurophysiology",
+  "cases": [
+    {
+      "id": "biology.biophysics_neurophysiology.hodgkin_huxley_gating_conductance_bounds",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Hodgkin-Huxley fast Na+ channel open probability uses Boltzmann activation gate m = 1 / (1 + u^2) and inactivation gate h = 1 / (1 + v^2) in (0, 1]",
+        "Effective sodium conductance g_Na = g_Na_max * m^3 * h satisfies 0 < g_Na <= g_Na_max for all real gating coordinates u, v"
+      ],
+      "argument_or_model": "// Symbolic proof of Hodgkin-Huxley Na+ conductance positivity and ceiling.\nfield SodiumGating {\n    g_Na_max: S;\n    u: 1;\n    v: 1;\n    m_gate: 1;\n    h_gate: 1;\n    g_Na: S;\n    regime: g_Na > 0;\n    regime: g_Na <= g_Na_max;\n}\nsystem HHNaChannel : SodiumGating {\n    params: g_Na_max = 120 nS, u: 1, v: 1, m_gate = 1 / (1 + u^2), h_gate = 1 / (1 + v^2), g_Na = g_Na_max * m_gate^3 * h_gate;\n}",
+      "non_vacuity_perturbation": "// Removing gate normalization (m_gate = 1 + u^2) allows g_Na > g_Na_max.\nfield SodiumGating {\n    g_Na_max: S;\n    u: 1;\n    v: 1;\n    m_gate: 1;\n    h_gate: 1;\n    g_Na: S;\n    regime: g_Na > 0;\n    regime: g_Na <= g_Na_max;\n}\nsystem HHNaChannel : SodiumGating {\n    params: g_Na_max = 120 nS, u: 1, v: 1, m_gate = 1 + u^2, h_gate = 1 / (1 + v^2), g_Na = g_Na_max * m_gate^3 * h_gate;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Dropping the Boltzmann ceiling m_gate <= 1 lets channel conductance exceed g_Na_max, flipping ACCEPT to REJECT."
+    },
+    {
+      "id": "biology.biophysics_neurophysiology.passive_membrane_relaxation_sim",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "simulate",
+      "premises": [
+        "Passive soma membrane ODE: C_m * dV_m/dt = -g_L * (V_m - E_L) with tau_m = C_m / g_L = 10 ms",
+        "Physiological bilayer stability window: -120 mV < V_m < 80 mV",
+        "After one time constant t = tau_m = 10 ms from V_m(0) = -20 mV, V_m(tau_m) = -70 mV + 50 mV * exp(-1) = -51.606 mV"
+      ],
+      "argument_or_model": "// Passive neuronal soma membrane relaxation toward resting potential.\nfield PassiveMembrane {\n    V_m: V;\n    E_L: V;\n    C_m: F;\n    g_L: S;\n    regime: C_m > 0;\n    regime: g_L > 0;\n    regime: V_m > -120 mV;\n    regime: V_m < 80 mV;\n}\nsystem PassiveSoma : PassiveMembrane {\n    params:\n        E_L = -70 mV,\n        C_m = 100 pF,\n        g_L = 10 nS,\n        V_m = -20 mV;\n    eq: ddt(V_m) = -(g_L / C_m) * (V_m - E_L);\n}",
+      "sim_config": {
+        "system": "PassiveSoma",
+        "state": {"V_m": -0.020},
+        "steps": 10,
+        "dt": 0.001,
+        "method": "rk4",
+        "observable_key": "V_m",
+        "expected_value": -0.05160602794,
+        "rtol": 1e-4
+      },
+      "non_vacuity_perturbation": "// Flipping passive restoring conductance to positive feedback drives V_m past the +80 mV stability ceiling.\nfield PassiveMembrane {\n    V_m: V;\n    E_L: V;\n    C_m: F;\n    g_L: S;\n    regime: C_m > 0;\n    regime: g_L > 0;\n    regime: V_m > -120 mV;\n    regime: V_m < 80 mV;\n}\nsystem PassiveSoma : PassiveMembrane {\n    params:\n        E_L = -70 mV,\n        C_m = 100 pF,\n        g_L = 10 nS,\n        V_m = -20 mV;\n    eq: ddt(V_m) = (g_L / C_m) * (V_m - E_L);\n}",
+      "perturbation_sim_config": {
+        "system": "PassiveSoma",
+        "state": {"V_m": -0.020},
+        "steps": 15,
+        "dt": 0.001,
+        "method": "rk4"
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping the leak sign to positive feedback from the same valid initial state V_m = -20 mV drives V_m past +80 mV and triggers regime_violation."
+    },
+    {
+      "id": "biology.biophysics_neurophysiology.subthreshold_passive_cable_regime_violation",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Linear passive cable theory assumes subthreshold depolarization |V_m - E_L| < 15 mV so voltage-gated Na+ channels remain inactive",
+        "A 50 mV depolarization (V_m = -20 mV vs E_L = -70 mV) breaches the passive subthreshold idealization"
+      ],
+      "argument_or_model": "// Passive cable idealization breached by suprathreshold depolarization.\nfield SubthresholdCable {\n    V_m: V;\n    E_L: V;\n    r_m: Ohm*m;\n    r_a: Ohm/m;\n    lambda: m;\n    regime: r_m > 0;\n    regime: r_a > 0;\n    assume: abs(V_m - E_L) < 15 mV;\n}\nsystem SuprathresholdAxon : SubthresholdCable {\n    params:\n        E_L = -70 mV,\n        V_m = -20 mV,\n        r_m = 2000 Ohm*m,\n        r_a = 8e8 Ohm/m,\n        lambda = sqrt(r_m / r_a);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Concrete depolarization |V_m - E_L| = 50 mV violates the linear subthreshold idealization (< 15 mV) while all physical dimensions and cable constants remain valid."
+    },
+    {
+      "id": "biology.biophysics_neurophysiology.potassium_driving_force_sign_inversion",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Depolarized membrane V_m = -20 mV lies above potassium Nernst reversal E_K = -80 mV with positive conductance g_K = g0 * exp(u) > 0",
+        "Erroneously writing I_K = g_K * (E_K - V_m) is dimensionally consistent (A = S * V) but reverses outward repolarizing current sign"
+      ],
+      "argument_or_model": "// Adversarial sign-inverted driving force for outward K+ current.\nfield PotassiumChannel {\n    V_m: V;\n    E_K: V;\n    g0: S;\n    u: 1;\n    g_K: S;\n    I_K: A;\n    regime: I_K > 0;\n}\nsystem InvertedDrivingForce : PotassiumChannel {\n    params:\n        V_m = -20 mV,\n        E_K = -80 mV,\n        g0 = 10 nS,\n        u: 1,\n        g_K: S,\n        I_K: A;\n    eq: g_K = g0 * exp(u);\n    eq: I_K = g_K * (E_K - V_m);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Dimensionally consistent (A = S * V) yet symbolically refuted because g_K > 0 and E_K - V_m = -60 mV < 0 forces I_K < 0, contradicting outward repolarizing regime I_K > 0."
+    },
+    {
+      "id": "biology.biophysics_neurophysiology.cable_length_constant_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Dendritic electrotonic length constant lambda = sqrt(r_m / r_a) equals sqrt(R_m * d / (4 * R_i)) for cylinder diameter d",
+        "Converting per-length (Ohm*m, Ohm/m) to specific membrane/axial resistivity (Ohm*cm^2, Ohm*cm, um) preserves exact length lambda in meters"
+      ],
+      "argument_or_model": "// Electrotonic length constant from per-unit-length cable resistances r_m and r_a.\nfn cable_lambda(r_m: Ohm*m, r_a: Ohm/m) -> m {\n    sqrt(r_m / r_a)\n}",
+      "equivalent_variant": "// Equivalent length constant from specific membrane resistance R_m, axoplasmic resistivity R_i, and diameter d.\nfn cable_lambda_geom(R_m: Ohm*cm^2, R_i: Ohm*cm, d: um) -> m {\n    sqrt(R_m * d / (4 * R_i))\n}",
+      "runtime_call": {
+        "entry": "cable_lambda",
+        "inputs": {
+          "r_m": {"value": 31830.98861837907, "unit": "Ohm*m"},
+          "r_a": {"value": 12732395447.351627, "unit": "Ohm/m"}
+        },
+        "expected_value": 0.00158113883,
+        "rtol": 1e-5
+      },
+      "equivalent_runtime_call": {
+        "entry": "cable_lambda_geom",
+        "inputs": {
+          "R_m": {"value": 10000.0, "unit": "Ohm*cm^2"},
+          "R_i": {"value": 100.0, "unit": "Ohm*cm"},
+          "d": {"value": 10.0, "unit": "um"}
+        },
+        "expected_value": 0.00158113883,
+        "rtol": 1e-5
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both lumped cable (r_m/r_a) and geometric specific-resistivity (R_m*d/(4*R_i)) forms return identical lambda = 1.5811 mm with length dimension."
+    }
+  ]
+}

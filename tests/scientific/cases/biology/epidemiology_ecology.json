@@ -1,0 +1,110 @@
+{
+  "domain": "biology",
+  "subdomain": "epidemiology_ecology",
+  "cases": [
+    {
+      "id": "biology.epidemiology_ecology.sir_population_conservation_symbolic",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Kermack-McKendrick closed-population SIR ODEs: dS/dt = -beta*S*I/N, dI/dt = beta*S*I/N - gamma*I, dR/dt = gamma*I",
+        "Total population rate of change dN/dt = dS/dt + dI/dt + dR/dt vanishes identically for all compartment states"
+      ],
+      "argument_or_model": "// Symbolic proof of closed-population conservation in the SIR epidemic model.\nfield SIRModel {\n    S: 1;\n    I: 1;\n    R: 1;\n    N: 1;\n    beta: 1/s;\n    gamma: 1/s;\n    r_S: 1/s;\n    r_I: 1/s;\n    r_R: 1/s;\n    dN_dt: 1/s;\n    regime: dN_dt == 0;\n}\nsystem ClosedSIR : SIRModel {\n    params:\n        N = 10000,\n        S: 1, I: 1, R: 1, beta: 1/s, gamma: 1/s, r_S: 1/s, r_I: 1/s, r_R: 1/s, dN_dt: 1/s;\n    eq: r_S = -beta * S * I / N;\n    eq: r_I = beta * S * I / N - gamma * I;\n    eq: r_R = gamma * I;\n    eq: dN_dt = r_S + r_I + r_R;\n}",
+      "non_vacuity_perturbation": "// Adding uncompensated disease mortality -mu*I to r_I breaks dN_dt == 0.\nfield SIRModel {\n    S: 1;\n    I: 1;\n    R: 1;\n    N: 1;\n    beta: 1/s;\n    gamma: 1/s;\n    mu: 1/s;\n    r_S: 1/s;\n    r_I: 1/s;\n    r_R: 1/s;\n    dN_dt: 1/s;\n    regime: dN_dt == 0;\n}\nsystem ClosedSIR : SIRModel {\n    params:\n        N = 10000,\n        mu = 0.05 s^-1,\n        S: 1, I: 1, R: 1, beta: 1/s, gamma: 1/s, r_S: 1/s, r_I: 1/s, r_R: 1/s, dN_dt: 1/s;\n    eq: r_S = -beta * S * I / N;\n    eq: r_I = beta * S * I / N - gamma * I - mu * I;\n    eq: r_R = gamma * I;\n    eq: dN_dt = r_S + r_I + r_R;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Adding uncompensated mortality -mu*I to dI/dt makes dN/dt = -mu*I != 0 and flips ACCEPT to REJECT."
+    },
+    {
+      "id": "biology.epidemiology_ecology.sir_epidemic_rollout_sim",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "simulate",
+      "premises": [
+        "SIR epidemic trajectory with N = 1000, beta = 0.5 s^-1, gamma = 0.1 s^-1 (R0 = 5.0), starting at S = 990, I = 10, R = 0",
+        "Compartments remain nonnegative and satisfy S(t) + I(t) + R(t) = N throughout RK4 rollout over t in [0, 10 s]"
+      ],
+      "argument_or_model": "// Dynamic SIR epidemic rollout preserving nonnegativity and S + I + R = N.\nfield SIRRollout {\n    S: 1;\n    I: 1;\n    R: 1;\n    N: 1;\n    beta: 1/s;\n    gamma: 1/s;\n    N_tot: 1;\n    regime: S >= 0;\n    regime: I >= 0;\n    regime: R >= 0;\n}\nsystem OutbreakSim : SIRRollout {\n    params:\n        N = 1000,\n        beta = 0.5 s^-1,\n        gamma = 0.1 s^-1,\n        S = 990,\n        I = 10,\n        R = 0;\n    eq: ddt(S) = -beta * S * I / N;\n    eq: ddt(I) = beta * S * I / N - gamma * I;\n    eq: ddt(R) = gamma * I;\n    eq: N_tot = S + I + R;\n    eq: N_tot = N;\n}",
+      "sim_config": {
+        "system": "OutbreakSim",
+        "state": {"S": 990.0, "I": 10.0, "R": 0.0},
+        "steps": 40,
+        "dt": 0.25,
+        "method": "rk4",
+        "observable_key": "N_tot",
+        "expected_value": 1000.0,
+        "rtol": 1e-6
+      },
+      "non_vacuity_perturbation": "// Halving recovery inflow into R causes S + I + R to drift away from N during rollout.\nfield SIRRollout {\n    S: 1;\n    I: 1;\n    R: 1;\n    N: 1;\n    beta: 1/s;\n    gamma: 1/s;\n    N_tot: 1;\n    regime: S >= 0;\n    regime: I >= 0;\n    regime: R >= 0;\n}\nsystem OutbreakSim : SIRRollout {\n    params:\n        N = 1000,\n        beta = 0.5 s^-1,\n        gamma = 0.1 s^-1,\n        S = 990,\n        I = 10,\n        R = 0;\n    eq: ddt(S) = -beta * S * I / N;\n    eq: ddt(I) = beta * S * I / N - gamma * I;\n    eq: ddt(R) = 0.5 * gamma * I;\n    eq: N_tot = S + I + R;\n    eq: N_tot = N;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Halving recovery flow into R causes dynamic population loss (N_tot < N), triggering equation_violated during rollout and flipping ACCEPT to REJECT."
+    },
+    {
+      "id": "biology.epidemiology_ecology.logistic_carrying_capacity_overshoot_regime",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Verhulst logistic ecological growth dP/dt = r * P * (1 - P / K) in the positive-growth regime 0 < P <= K",
+        "Population P = 650 overshoots carrying capacity K = 500, breaching P <= K and driving net growth negative"
+      ],
+      "argument_or_model": "// Logistic population model breaching its carrying-capacity growth regime.\nfield LogisticEcology {\n    P: 1;\n    K: 1;\n    r: 1/s;\n    growth: 1/s;\n    regime: r > 0;\n    regime: K > 0;\n    regime: P > 0;\n    regime: P <= K;\n    regime: growth >= 0;\n}\nsystem OvershootHabitat : LogisticEcology {\n    params:\n        r = 0.2 s^-1,\n        K = 500,\n        P = 650,\n        growth = r * P * (1 - P / K);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "All rates and populations have valid units; rejection isolates the carrying-capacity regime breach P = 650 > K = 500."
+    },
+    {
+      "id": "biology.epidemiology_ecology.sir_broken_conservation_unsound",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "SIR system omitting the / N normalization in dI/dt while keeping it in dS/dt",
+        "Dimensionally consistent (1/s everywhere because S, I, R, N are dimensionless counts), yet violates closed-population conservation dN/dt == 0"
+      ],
+      "argument_or_model": "// Dimensionally consistent SIR model missing / N normalization in infected rate r_I.\nfield BrokenSIR {\n    S: 1;\n    I: 1;\n    R: 1;\n    N: 1;\n    beta: 1/s;\n    gamma: 1/s;\n    r_S: 1/s;\n    r_I: 1/s;\n    r_R: 1/s;\n    dN_dt: 1/s;\n    regime: dN_dt == 0;\n}\nsystem UnnormalizedInfection : BrokenSIR {\n    params:\n        N = 1000,\n        S: 1, I: 1, R: 1, beta: 1/s, gamma: 1/s, r_S: 1/s, r_I: 1/s, r_R: 1/s, dN_dt: 1/s;\n    eq: r_S = -beta * S * I / N;\n    eq: r_I = beta * S * I - gamma * I;\n    eq: r_R = gamma * I;\n    eq: dN_dt = r_S + r_I + r_R;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Syntactically and dimensionally consistent (all rates in 1/s), yet symbolically refuted because dN_dt = beta*S*I*(1 - 1/N) != 0."
+    },
+    {
+      "id": "biology.epidemiology_ecology.r0_time_scale_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Basic reproduction number R0 = beta / gamma and herd-immunity threshold p_c = 1 - 1 / R0",
+        "Rate parameterization in s^-1 (beta = 0.001 s^-1, gamma = 0.00025 s^-1) vs hourly rate & mean infectious period D = 1/gamma in h"
+      ],
+      "argument_or_model": "// Herd-immunity threshold p_c = 1 - 1/R0 from per-second transmission and recovery rates.\nfn herd_threshold(scale: 1) -> 1 {\n    let beta = 0.001 s^-1 * scale;\n    let gamma = 0.00025 s^-1 * scale;\n    let R0 = beta / gamma;\n    1 - 1 / R0\n}",
+      "equivalent_variant": "// Equivalent herd-immunity threshold using per-hour transmission rate and infectious period D in h.\nfn herd_threshold(scale: 1) -> 1 {\n    let beta_h = 3.6 h^-1 * scale;\n    let D_inf = (1 / (0.9 * scale)) * 1 h;\n    let R0 = beta_h * D_inf;\n    1 - 1 / R0\n}",
+      "runtime_call": {
+        "entry": "herd_threshold",
+        "inputs": {"scale": 1.0},
+        "expected_value": 0.75,
+        "rtol": 1e-6
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both s^-1 rate-ratio and hourly infectious-period formulations must evaluate to identical dimensionless threshold p_c = 0.75 (R0 = 4.0)."
+    }
+  ]
+}

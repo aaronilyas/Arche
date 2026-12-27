@@ -1,0 +1,92 @@
+{
+  "domain": "biology",
+  "subdomain": "population_genetics",
+  "cases": [
+    {
+      "id": "biology.population_genetics.hardy_weinberg_equilibrium_identity",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Diploid biallelic random-mating population with allele frequencies p in (0, 1) parameterized via logistic odds p = exp(z) / (1 + exp(z)) and q = 1 - p",
+        "Genotype frequencies f_AA = p^2, f_Aa = 2*p*q, f_aa = q^2 satisfy exact normalization f_AA + f_Aa + f_aa == 1 and heterozygote bound f_Aa <= 0.5"
+      ],
+      "argument_or_model": "// Symbolic Hardy-Weinberg normalization and heterozygote ceiling proof.\nfield HardyWeinberg {\n    z: 1;\n    p: 1;\n    q: 1;\n    f_AA: 1;\n    f_Aa: 1;\n    f_aa: 1;\n    total: 1;\n    regime: p > 0;\n    regime: p < 1;\n    regime: total == 1;\n    regime: f_Aa <= 0.5;\n}\nsystem DiploidEquilibrium : HardyWeinberg {\n    params: z: 1, p: 1, q: 1, f_AA: 1, f_Aa: 1, f_aa: 1, total: 1;\n    eq: p = exp(z) / (1 + exp(z));\n    eq: q = 1 - p;\n    eq: f_AA = p^2;\n    eq: f_Aa = 2 * p * q;\n    eq: f_aa = q^2;\n    eq: total = f_AA + f_Aa + f_aa;\n}",
+      "non_vacuity_perturbation": "// Perturbed heterozygote bound f_Aa <= 0.4 fails near p = 0.5 where f_Aa = 0.5.\nfield HardyWeinberg {\n    z: 1;\n    p: 1;\n    q: 1;\n    f_AA: 1;\n    f_Aa: 1;\n    f_aa: 1;\n    total: 1;\n    regime: p > 0;\n    regime: p < 1;\n    regime: total == 1;\n    regime: f_Aa <= 0.4;\n}\nsystem DiploidEquilibrium : HardyWeinberg {\n    params: z: 1, p: 1, q: 1, f_AA: 1, f_Aa: 1, f_aa: 1, total: 1;\n    eq: p = exp(z) / (1 + exp(z));\n    eq: q = 1 - p;\n    eq: f_AA = p^2;\n    eq: f_Aa = 2 * p * q;\n    eq: f_aa = q^2;\n    eq: total = f_AA + f_Aa + f_aa;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Lowering the heterozygote ceiling from 0.5 to 0.4 is falsified at z = 0 (p = 0.5, f_Aa = 0.5), flipping ACCEPT to REJECT."
+    },
+    {
+      "id": "biology.population_genetics.allele_frequency_out_of_simplex_regime",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Allele frequencies must lie on the probability simplex: 0 <= p <= 1 and 0 <= q <= 1",
+        "Sample allele frequency p = 1.15 violates the probability upper bound p <= 1"
+      ],
+      "argument_or_model": "// Allele frequency exceeding the probability simplex [0, 1].\nfield AlleleSimplex {\n    p: 1;\n    q: 1;\n    regime: p >= 0;\n    regime: p <= 1;\n    regime: q >= 0;\n    regime: q <= 1;\n}\nsystem InvalidAlleleSample : AlleleSimplex {\n    params:\n        p = 1.15,\n        q = 1 - p;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "All quantities are valid dimensionless frequencies; rejection directly localizes the simplex boundary breach p = 1.15 > 1 (and q = -0.15 < 0)."
+    },
+    {
+      "id": "biology.population_genetics.hardy_weinberg_missing_heterozygote_factor_unsound",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Common algebraic error omitting the factor of 2 for Aa/aA heterozygotes: f_Aa = p * q instead of 2 * p * q",
+        "Dimensionally valid (all dimensionless) yet p^2 + p*q + q^2 = 1 - p*q != 1 for every polymorphic population"
+      ],
+      "argument_or_model": "// Adversarial Hardy-Weinberg model omitting the factor of 2 in heterozygotes inside physical simplex p in (0, 1).\nfield BrokenGenotypes {\n    z: 1;\n    p: 1;\n    q: 1;\n    f_AA: 1;\n    f_Aa: 1;\n    f_aa: 1;\n    total: 1;\n    regime: total == 1;\n}\nsystem MissingFactorTwo : BrokenGenotypes {\n    params: z: 1, p: 1, q: 1, f_AA: 1, f_Aa: 1, f_aa: 1, total: 1;\n    eq: p = exp(z) / (1 + exp(z));\n    eq: q = 1 - p;\n    eq: f_AA = p^2;\n    eq: f_Aa = p * q;\n    eq: f_aa = q^2;\n    eq: total = f_AA + f_Aa + f_aa;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Syntactically and dimensionally valid; symbolic prover refutes total == 1 strictly inside the physical allele simplex p in (0, 1) (e.g. z = 0, p = 0.5)."
+    },
+    {
+      "id": "biology.population_genetics.hardy_weinberg_allele_swap_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Hardy-Weinberg equilibrium is invariant under swapping allele labels (p <-> q) and grouping homozygotes f_hom = f_AA + f_aa",
+        "Both formulations certify total genotype frequency == 1 and heterozygote ceiling <= 0.5 identically"
+      ],
+      "argument_or_model": "// Standard dominant-allele parameterization of Hardy-Weinberg equilibrium.\nfield HWStandard {\n    p: 1;\n    q: 1;\n    f_AA: 1;\n    f_Aa: 1;\n    f_aa: 1;\n    total: 1;\n    regime: total == 1;\n    regime: f_Aa <= 0.5;\n}\nsystem HWByP : HWStandard {\n    params: p: 1, q: 1, f_AA: 1, f_Aa: 1, f_aa: 1, total: 1;\n    eq: q = 1 - p;\n    eq: f_AA = p^2;\n    eq: f_Aa = 2 * p * q;\n    eq: f_aa = q^2;\n    eq: total = f_AA + f_Aa + f_aa;\n}",
+      "equivalent_variant": "// Relabeled recessive-allele parameterization grouping homozygotes.\nfield HWSwapped {\n    q: 1;\n    f_hom: 1;\n    f_het: 1;\n    total: 1;\n    regime: total == 1;\n    regime: f_het <= 0.5;\n}\nsystem HWByQ : HWSwapped {\n    params: q: 1, f_hom: 1, f_het: 1, total: 1;\n    eq: f_hom = (1 - q)^2 + q^2;\n    eq: f_het = 2 * q * (1 - q);\n    eq: total = f_hom + f_het;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both dominant-allele (p) and allele-swapped grouped-homozygote (q) formulations certify normalization and the 0.5 heterozygote ceiling over all real frequencies."
+    },
+    {
+      "id": "biology.population_genetics.wright_fisher_neutral_fixation_frontier",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "frontier",
+      "requires": ["stochastic_probabilistic"],
+      "formalism": "stochastic_discrete",
+      "premises": [
+        "Finite diploid Wright-Fisher genetic drift: X_{t+1} ~ Binomial(2*N_e, X_t / (2*N_e)) with absorbing boundaries 0 and 2*N_e",
+        "Martingale invariance implies neutral fixation probability equals initial allele frequency P(fixation | X_0 = k) = k / (2*N_e)"
+      ],
+      "argument_or_model": "markov_chain WrightFisherNeutral(N_e: int, k0: int) {\n  assume: N_e >= 1 && 0 <= k0 <= 2 * N_e;\n  transition: X_next ~ Binomial(2 * N_e, X / (2 * N_e));\n  verify: Prob(eventually(X == 2 * N_e) | X_0 == k0) == k0 / (2 * N_e);\n  verify: E[H_t] == H_0 * (1 - 1 / (2 * N_e))^t;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Requires discrete-time stochastic Markov-chain / martingale verification; introducing non-zero selection coefficient s != 0 falsifies P(fixation) = k0 / (2*N_e)."
+    }
+  ]
+}

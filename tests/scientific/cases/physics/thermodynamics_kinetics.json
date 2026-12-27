@@ -1,0 +1,121 @@
+{
+  "domain": "physics",
+  "subdomain": "thermodynamics_kinetics",
+  "cases": [
+    {
+      "id": "physics.thermodynamics_kinetics.newton_cooling_second_law_rollout",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Newtonian thermal relaxation ddt(T) = -alpha*(T - T_env) with T0 = 360 K, T_env = 300 K, alpha = 0.05 1/s",
+        "Total entropy production rate sigma = C_th * alpha * (T - T_env)^2 / (T * T_env) >= 0 satisfies second law"
+      ],
+      "argument_or_model": "field ThermalRelaxation {\n    T: K; T_env: K; alpha: 1/s; C_th: J/K; sigma: W/K;\n    regime: T > 0; regime: T_env > 0; regime: alpha > 0; regime: C_th > 0; regime: sigma >= 0;\n}\nsystem NewtonCooling : ThermalRelaxation {\n    params: T = 360 K, T_env = 300 K, alpha = 0.05 s^-1, C_th = 20.786 J/K;\n    eq: ddt(T) = -alpha * (T - T_env);\n    eq: sigma = C_th * alpha * (T - T_env)^2 / (T * T_env);\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping entropy production to negative sigma violates the second-law regime sigma >= 0 at every step.",
+      "check_mode": "simulate",
+      "sim_config": {
+        "system": "NewtonCooling",
+        "steps": 20,
+        "dt": 1.0,
+        "method": "rk4",
+        "observable_key": "T",
+        "expected_value": 322.07276647028656,
+        "rtol": 1e-4
+      },
+      "non_vacuity_perturbation": "field ThermalRelaxation {\n    T: K; T_env: K; alpha: 1/s; C_th: J/K; sigma: W/K;\n    regime: T > 0; regime: T_env > 0; regime: alpha > 0; regime: C_th > 0; regime: sigma >= 0;\n}\nsystem NewtonCooling : ThermalRelaxation {\n    params: T = 360 K, T_env = 300 K, alpha = 0.05 s^-1, C_th = 20.786 J/K;\n    eq: ddt(T) = -alpha * (T - T_env);\n    eq: sigma = -C_th * alpha * (T - T_env)^2 / (T * T_env);\n}"
+    },
+    {
+      "id": "physics.thermodynamics_kinetics.carnot_efficiency_symbolic_bound",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Reversible Carnot heat engine operates between T_cold = 300 K and T_hot = T_cold + 10 K + (1 K)*s^2",
+        "Carnot efficiency eta = 1 - T_cold / T_hot strictly satisfies 0 < eta < 1 for all real s"
+      ],
+      "argument_or_model": "field CarnotCycle {\n    T_cold: K; T_hot: K; dT: K; s: 1; eta: 1;\n    regime: T_cold > 0; regime: T_hot > T_cold; regime: eta > 0; regime: eta < 1;\n}\nsystem ReversibleEngine : CarnotCycle {\n    params: T_cold = 300 K, s: 1, dT = 10 K + (1 K) * s^2,\n            T_hot = T_cold + dT, eta = 1 - T_cold / T_hot;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Changing eta to 1 + T_cold / T_hot exceeds unity and fails Carnot bound eta < 1.",
+      "check_mode": "certify",
+      "non_vacuity_perturbation": "field CarnotCycle {\n    T_cold: K; T_hot: K; dT: K; s: 1; eta: 1;\n    regime: T_cold > 0; regime: T_hot > T_cold; regime: eta > 0; regime: eta < 1;\n}\nsystem ReversibleEngine : CarnotCycle {\n    params: T_cold = 300 K, s: 1, dT = 10 K + (1 K) * s^2,\n            T_hot = T_cold + dT, eta = 1 + T_cold / T_hot;\n}"
+    },
+    {
+      "id": "physics.thermodynamics_kinetics.ideal_gas_high_pressure_breakdown",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Ideal-gas equation of state assumes low-pressure dilute regime P < 1e7 Pa",
+        "Compressing 1 mol at 300 K into 1e-4 m^3 yields P = 2.49e7 Pa, violating ideal-gas idealization"
+      ],
+      "argument_or_model": "field IdealGasKinetic {\n    P: Pa; V: m^3; n_mol: mol; T: K; R_gas: J/(mol*K);\n    regime: P > 0; regime: V > 0; regime: T > 0;\n    assume: P < 1e7 Pa;\n}\nsystem DenseGas : IdealGasKinetic {\n    params: n_mol = 1 mol, T = 300 K, V = 1e-4 m^3,\n            R_gas = 8.314462618 J/(mol*K), P = n_mol * R_gas * T / V;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Expanding V to 0.05 m^3 brings P down to 4.99e4 Pa inside the ideal-gas envelope.",
+      "check_mode": "static"
+    },
+    {
+      "id": "physics.thermodynamics_kinetics.reversed_fourier_heat_conduction",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Fourier's law requires heat flux down the temperature gradient q = -k_th * gradT so entropy production sigma = -q*gradT/T^2 >= 0",
+        "Sign-flipped conduction q = +k_th * gradT is dimensionally valid (W/m^2) but destroys entropy for nonzero gradT"
+      ],
+      "argument_or_model": "field FourierConduction {\n    k_th: W/(m*K); T: K; gradT: K/m; q: W/m^2; sigma: W/(m^3*K);\n    regime: k_th > 0; regime: T > 0; regime: sigma >= 0;\n}\nsystem UphillHeatFlux : FourierConduction {\n    params: k_th = 205 W/(m*K), T = 300 K, gradT: K/m,\n            q = k_th * gradT, sigma = -q * gradT / T^2;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Restoring Fourier's minus sign q = -k_th * gradT proves sigma >= 0 for all real gradT.",
+      "check_mode": "certify"
+    },
+    {
+      "id": "physics.thermodynamics_kinetics.kinetic_rms_speed_unit_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Kinetic gas theory root-mean-square speed v_rms = sqrt(3*R*T/M) for N2 at 300 K",
+        "Rescaling molar mass kg/mol -> g/mol and gas constant J/(mol*K) -> kJ/(mol*K) preserves v_rms"
+      ],
+      "argument_or_model": "fn rms_speed(T: K, M: kg/mol) -> m/s {\n    let R = 8.314462618 J/(mol*K);\n    sqrt(3 * R * T / M)\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both unit scales compute 516.960038 m/s with identical velocity dimension.",
+      "check_mode": "runtime",
+      "runtime_call": {
+        "entry": "rms_speed",
+        "inputs": {
+          "T": {"value": 300, "unit": "K"},
+          "M": {"value": 0.028, "unit": "kg/mol"}
+        },
+        "expected_value": 516.9628460053972,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn rms_speed(T: K, M: kg/mol) -> m/s {\n    let R = 0.008314462618 kJ/(mol*K);\n    sqrt(3 * T * (R / M))\n}",
+      "equivalent_runtime_call": {
+        "entry": "rms_speed",
+        "inputs": {
+          "T": {"value": 300, "unit": "K"},
+          "M": {"value": 28, "unit": "g/mol"}
+        },
+        "expected_value": 516.9628460053972,
+        "rtol": 1e-6
+      }
+    }
+  ]
+}

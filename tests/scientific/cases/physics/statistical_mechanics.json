@@ -1,0 +1,108 @@
+{
+  "domain": "physics",
+  "subdomain": "statistical_mechanics",
+  "cases": [
+    {
+      "id": "physics.statistical_mechanics.boltzmann_weight_and_entropy_bounds",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Canonical Boltzmann factor w = exp(-dE / k_B_T) with excitation energy dE = (0.025 eV)*u^2 >= 0 satisfies w > 0 and log_w <= 0",
+        "Microcanonical Boltzmann entropy S = k_B * ln(Omega) with Omega = 1 + u^2 >= 1 satisfies S >= 0 for all real u"
+      ],
+      "argument_or_model": "field BoltzmannEnsembles {\n    k_B: J/K; k_B_T: eV; u: 1; dE: eV; log_w: 1; w: 1; Omega: 1; S: J/K;\n    regime: k_B > 0; regime: k_B_T > 0; regime: dE >= 0;\n    regime: log_w <= 0; regime: w > 0; regime: Omega >= 1; regime: S >= 0;\n}\nsystem ThermalEnsemble : BoltzmannEnsembles {\n    params: k_B = 1.380649e-23 J/K, k_B_T = 0.025 eV, u: 1,\n            dE = (0.025 eV) * u^2, log_w = -dE / k_B_T, w = exp(log_w),\n            Omega = 1 + u^2, S = k_B * ln(Omega);\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping log_w to +dE / k_B_T yields an unbounded Boltzmann weight violating log_w <= 0.",
+      "check_mode": "certify",
+      "non_vacuity_perturbation": "field BoltzmannEnsembles {\n    k_B: J/K; k_B_T: eV; u: 1; dE: eV; log_w: 1; w: 1; Omega: 1; S: J/K;\n    regime: k_B > 0; regime: k_B_T > 0; regime: dE >= 0;\n    regime: log_w <= 0; regime: w > 0; regime: Omega >= 1; regime: S >= 0;\n}\nsystem ThermalEnsemble : BoltzmannEnsembles {\n    params: k_B = 1.380649e-23 J/K, k_B_T = 0.025 eV, u: 1,\n            dE = (0.025 eV) * u^2, log_w = dE / k_B_T, w = exp(log_w),\n            Omega = 1 + u^2, S = k_B * ln(Omega);\n}"
+    },
+    {
+      "id": "physics.statistical_mechanics.sub_unity_microstate_entropy_violation",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Discrete microcanonical statistical mechanics requires multiplicity Omega >= 1 so Boltzmann entropy S = k_B * ln(Omega) >= 0",
+        "Assigning fractional multiplicity Omega = 0.5 yields negative classical entropy"
+      ],
+      "argument_or_model": "field MicrocanonicalEntropy {\n    k_B: J/K; Omega: 1; S: J/K;\n    regime: k_B > 0; regime: Omega >= 1; regime: S >= 0;\n}\nsystem SubUnityMultiplicity : MicrocanonicalEntropy {\n    params: k_B = 1.380649e-23 J/K, Omega = 0.5, S = k_B * ln(Omega);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "Setting Omega >= 1 restores non-negative Boltzmann entropy S >= 0.",
+      "check_mode": "static"
+    },
+    {
+      "id": "physics.statistical_mechanics.vacuous_negative_temperature_equipartition",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Equipartition energy E_th = 1.5 * k_B * T cannot be proved negative from valid bath equilibrium",
+        "Subtle incompatible reservoir equations T = 300 K, beta = 1/(k_B*200 K), and beta*k_B*T = 1 attempt a vacuous proof of E_th < 0"
+      ],
+      "argument_or_model": "field EquipartitionClaim {\n    k_B: J/K; T: K; beta: 1/J; E_th: J;\n    regime: E_th < 0;\n}\nsystem ContradictoryBath : EquipartitionClaim {\n    params: k_B = 1.380649e-23 J/K, T: K, beta: 1/J, E_th = 1.5 * k_B * T;\n    eq: T = 300 K;\n    eq: beta = 1 / (k_B * 200 K);\n    eq: beta * k_B * T = 1;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "vacuous_proof",
+      "non_vacuity_note": "Aligning beta = 1/(k_B*300 K) removes the bath contradiction and directly refutes E_th < 0.",
+      "check_mode": "certify"
+    },
+    {
+      "id": "physics.statistical_mechanics.equipartition_energy_beta_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Classical monatomic equipartition average kinetic energy E_avg = 1.5*k_B*T equals 1.5/beta",
+        "Evaluating in Kelvin (T = 300 K) vs inverse thermal energy beta in 1/eV yields identical energy in J"
+      ],
+      "argument_or_model": "fn equipartition_energy(T: K) -> J {\n    let k_B = 1.380649e-23 J/K;\n    1.5 * k_B * T\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both temperature and thermodynamic beta representations return 6.2129205e-21 J with energy dimension.",
+      "check_mode": "runtime",
+      "runtime_call": {
+        "entry": "equipartition_energy",
+        "inputs": {
+          "T": {"value": 300, "unit": "K"}
+        },
+        "expected_value": 6.2129205e-21,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn equipartition_energy(beta: 1/J) -> J {\n    1.5 / beta\n}",
+      "equivalent_runtime_call": {
+        "entry": "equipartition_energy",
+        "inputs": {
+          "beta": {"value": 38.68172707183361, "unit": "1/eV"}
+        },
+        "expected_value": 6.2129205e-21,
+        "rtol": 1e-6
+      }
+    },
+    {
+      "id": "physics.statistical_mechanics.canonical_partition_heat_capacity_positivity",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "frontier",
+      "requires": ["stochastic_probabilistic", "symbolic_calculus_pde"],
+      "formalism": "stochastic_discrete",
+      "premises": [
+        "Canonical partition function Z(beta) = sum_i exp(-beta * E_i) over discrete microstates with Gibbs measure p_i = exp(-beta * E_i) / Z(beta)",
+        "Metropolis-Hastings Markov transition kernel satisfies detailed balance p_i * W(i -> j) = p_j * W(j -> i)"
+      ],
+      "argument_or_model": "From Z(beta) = sum_i exp(-beta * E_i), prove fluctuation-dissipation identity C_V = k_B * beta^2 * (d^2 ln Z / d beta^2) = k_B * beta^2 * Var_p(E) >= 0 and stationarity of p under detailed balance.",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Breaking detailed balance or replacing Var_p(E) with a signed covariance invalidates C_V >= 0 and Gibbs stationarity."
+    }
+  ]
+}

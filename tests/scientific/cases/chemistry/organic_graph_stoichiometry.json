@@ -1,0 +1,112 @@
+{
+  "domain": "chemistry",
+  "subdomain": "organic_graph_stoichiometry",
+  "cases": [
+    {
+      "id": "chemistry.organic_graph_stoichiometry.degree_of_unsaturation_valid",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Every saturated acyclic alkane C_c H_h satisfies h = 2*c + 2 for any carbon count c = 1 + u^2.",
+        "Degree of unsaturation DoU = (2*c + 2 - h) / 2 vanishes identically across the homologous alkane family."
+      ],
+      "argument_or_model": "field AlkaneUnsaturation {\n    u: 1;\n    c_atoms: 1;\n    h_atoms: 1;\n    dou: 1;\n    regime: c_atoms >= 1;\n    regime: dou == 0;\n}\nsystem HomologousAlkanes : AlkaneUnsaturation {\n    params: u: 1, c_atoms = 1 + u^2, h_atoms = 2 * c_atoms + 2, dou: 1;\n    eq: dou = (2 * c_atoms + 2 - h_atoms) / 2;\n}",
+      "non_vacuity_perturbation": "field AlkaneUnsaturation {\n    u: 1;\n    c_atoms: 1;\n    h_atoms: 1;\n    dou: 1;\n    regime: c_atoms >= 1;\n    regime: dou == 0;\n}\nsystem HomologousAlkanes : AlkaneUnsaturation {\n    params: u: 1, c_atoms = 1 + u^2, h_atoms = 2 * c_atoms, dou: 1;\n    eq: dou = (2 * c_atoms + 2 - h_atoms) / 2;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Dropping the +2 terminal-hydrogen saturation premise (h = 2*c, cycloalkane/alkene) yields DoU == 1 != 0 and is refuted by Arche's prover."
+    },
+    {
+      "id": "chemistry.organic_graph_stoichiometry.yield_exceeds_stoichiometric_limit",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "In a 1:1 organic synthesis with 0.5 mol limiting substrate, theoretical product yield is 0.5 mol.",
+        "Mass and limiting-reagent conservation require fractional yield yield_frac = n_actual / n_theoretical <= 1.",
+        "Reporting 0.62 mol isolated product gives yield_frac = 1.24 > 1, violating stoichiometry."
+      ],
+      "argument_or_model": "field StoichiometricYield {\n    n_limiting: mol;\n    n_actual: mol;\n    n_theoretical: mol;\n    yield_frac: 1;\n    regime: n_limiting > 0;\n    regime: n_actual >= 0;\n    regime: yield_frac <= 1;\n}\nsystem OverStoichiometricBatch : StoichiometricYield {\n    params: n_limiting = 0.5 mol, n_theoretical = n_limiting, n_actual = 0.62 mol, yield_frac = n_actual / n_theoretical;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "Reducing n_actual to 0.42 mol yields 84% (0.84 <= 1) and passes static verification."
+    },
+    {
+      "id": "chemistry.organic_graph_stoichiometry.atom_economy_molar_mass_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Trost atom economy AE = MW_desired / (MW_desired + MW_byproduct) for esterification (MW_ester = 88.11 g/mol, MW_water = 18.015 g/mol).",
+        "Rescaling molar masses from g/mol to kg/mol and rewriting as 1 / (1 + MW_byproduct / MW_desired) preserves the exact dimensionless ratio."
+      ],
+      "argument_or_model": "fn atom_economy(mw_product: g/mol, mw_byproduct: g/mol) -> 1 {\n    mw_product / (mw_product + mw_byproduct)\n}",
+      "runtime_call": {
+        "entry": "atom_economy",
+        "inputs": {
+          "mw_product": {"value": 88.11, "unit": "g/mol"},
+          "mw_byproduct": {"value": 18.015, "unit": "g/mol"}
+        },
+        "expected_value": 0.83024735,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn atom_economy_ratio(m_desired: kg/mol, m_waste: kg/mol) -> 1 {\n    1 / (1 + m_waste / m_desired)\n}",
+      "equivalent_runtime_call": {
+        "entry": "atom_economy_ratio",
+        "inputs": {
+          "m_desired": {"value": 0.08811, "unit": "kg/mol"},
+          "m_waste": {"value": 0.018015, "unit": "kg/mol"}
+        },
+        "expected_value": 0.83024735,
+        "rtol": 1e-6
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both g/mol direct ratio and kg/mol reciprocal-ratio forms evaluate identically to AE = 0.83024735 with dimensionless type."
+    },
+    {
+      "id": "chemistry.organic_graph_stoichiometry.redox_element_charge_imbalance",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["reaction_stoichiometry"],
+      "formalism": "reaction_graph",
+      "premises": [
+        "Proposed acidic permanganate oxidation of oxalate: MnO4^- + 2 C2O4^2- + 8 H^+ -> Mn^2+ + 4 CO2 + 4 H2O.",
+        "Every element count balances exactly: Mn (1=1), C (4=4), H (8=8), O (4+8=12 vs 8+4=12).",
+        "Net ionic charge fails conservation: LHS = -1 + 2*(-2) + 8*(+1) = +3 != +2 = RHS."
+      ],
+      "argument_or_model": "// Frontier specification: elemental + ionic charge stoichiometry matrix\n// Reaction: 1 MnO4^- + 2 C2O4^2- + 8 H^+ -> 1 Mn^2+ + 4 CO2 + 4 H2O\n// Element rows (Mn, C, H, O) satisfy A*nu = 0, but charge row q^T * nu = +2 - (+3) = -1 != 0.",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "stoichiometry_violation",
+      "non_vacuity_note": "Balanced redox stoichiometry 2 MnO4^- + 5 C2O4^2- + 16 H^+ -> 2 Mn^2+ + 10 CO2 + 8 H2O satisfies both element and charge rows (+4 = +4)."
+    },
+    {
+      "id": "chemistry.organic_graph_stoichiometry.hypervalent_pentavalent_carbon_graph",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["reaction_stoichiometry"],
+      "formalism": "reaction_graph",
+      "premises": [
+        "Neutral closed-shell organic molecules obey the octet rule: every neutral carbon has bond-order sum <= 4.",
+        "Proposed neutral molecular graph CH3-CH(=O)-CH3 with an extra H on the carbonyl carbon gives degree 5 at C2.",
+        "A pentavalent neutral carbon violates covalent valence constraints on the molecular graph."
+      ],
+      "argument_or_model": "// Frontier specification: molecular graph valence verification\n// Nodes: C1, C2, C3, O1, H1..H7; bonds at C2: (C1,1), (C3,1), (O1,2), (H7,1) => sum_bond_order(C2) = 5 > 4.",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "stoichiometry_violation",
+      "non_vacuity_note": "Removing the spurious bond (C2, H7) reduces C2 bond-order sum to 4 (acetone C3H6O) and satisfies valence rules."
+    }
+  ]
+}

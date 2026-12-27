@@ -1,0 +1,129 @@
+{
+  "domain": "physics",
+  "subdomain": "classical_mechanics",
+  "cases": [
+    {
+      "id": "physics.classical_mechanics.harmonic_oscillator_rollout",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "1D undamped Hookean harmonic oscillator with m = 2 kg, k_spring = 18 N/m (omega = 3 rad/s)",
+        "Initial state x(0) = 0.2 m, v(0) = 0 m/s inside linear elastic envelope x <= 0.25 m",
+        "Total mechanical energy E_mech = 0.5*m*v^2 + 0.5*k_spring*x^2 >= 0"
+      ],
+      "argument_or_model": "field HookeanOscillator {\n    m: kg; k_spring: N/m; x: m; v: m/s; E_mech: J;\n    regime: m > 0; regime: k_spring > 0; regime: E_mech >= 0; regime: x <= 0.25 m;\n}\nsystem SimpleHarmonic : HookeanOscillator {\n    params: m = 2 kg, k_spring = 18 N/m, x = 0.2 m, v = 0 m/s,\n            E_mech = 0.5 * m * v^2 + 0.5 * k_spring * x^2;\n    eq: ddt(x) = v;\n    eq: ddt(v) = -k_spring * x / m;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping the restoring force sign to ddt(v) = +k_spring * x / m produces unstable exponential runaway that breaches x <= 0.25 m and expected phase.",
+      "check_mode": "simulate",
+      "sim_config": {
+        "system": "SimpleHarmonic",
+        "steps": 20,
+        "dt": 0.05,
+        "method": "rk4",
+        "observable_key": "x",
+        "expected_value": -0.19799849932008908,
+        "rtol": 1e-4
+      },
+      "non_vacuity_perturbation": "field HookeanOscillator {\n    m: kg; k_spring: N/m; x: m; v: m/s; E_mech: J;\n    regime: m > 0; regime: k_spring > 0; regime: E_mech >= 0; regime: x <= 0.25 m;\n}\nsystem SimpleHarmonic : HookeanOscillator {\n    params: m = 2 kg, k_spring = 18 N/m, x = 0.2 m, v = 0 m/s,\n            E_mech = 0.5 * m * v^2 + 0.5 * k_spring * x^2;\n    eq: ddt(x) = v;\n    eq: ddt(v) = k_spring * x / m;\n}"
+    },
+    {
+      "id": "physics.classical_mechanics.nonrelativistic_speed_limit",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Newtonian mechanics assumes non-relativistic speed v < 0.01 * c_light",
+        "Particle speed is set to 6e6 m/s (0.02 c)"
+      ],
+      "argument_or_model": "field NewtonianKinematics {\n    m: kg; v: m/s; c_light: m/s; K: J;\n    regime: m > 0; regime: c_light > 0; regime: K >= 0;\n    assume: v < 0.01 * c_light;\n}\nsystem FastParticle : NewtonianKinematics {\n    params: m = 1 kg, c_light = 299792458 m/s, v = 6e6 m/s, K = 0.5 * m * v^2;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Lowering v below 2.99e6 m/s satisfies the non-relativistic idealization assumption.",
+      "check_mode": "static"
+    },
+    {
+      "id": "physics.classical_mechanics.negative_damping_energy_growth",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Passive viscous damper requires mechanical power balance dE_dt <= 0 for all velocities v",
+        "Sign-flipped rate dE_dt = +c_damp * v^2 is dimensionally exact (W) but injects energy"
+      ],
+      "argument_or_model": "field PassiveDamper {\n    c_damp: N*s/m; v: m/s; dE_dt: W;\n    regime: c_damp > 0;\n    regime: dE_dt <= 0;\n}\nsystem SignFlippedDamper : PassiveDamper {\n    params: c_damp = 0.5 N*s/m, v: m/s, dE_dt = c_damp * v^2;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Restoring the negative dissipation sign dE_dt = -c_damp * v^2 proves dE_dt <= 0 for all real v.",
+      "check_mode": "certify"
+    },
+    {
+      "id": "physics.classical_mechanics.kinetic_energy_unit_and_rotation_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Kinetic energy K = 0.5 * m * ||v||^2 = 0.5 * m * dot(v, v) is SO(3)-rotation and unit invariant",
+        "m = 2 kg, v = [3, 4, 0] m/s equals m = 2000 g, v = [0, 3000, 4000] mm/s = 25 J"
+      ],
+      "argument_or_model": "fn kinetic_energy(m: kg, v: vec3<m/s>) -> J {\n    0.5 * m * norm(v)^2\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both algebraic forms and rotated/rescaled units produce 25.0 J with identical energy dimension.",
+      "check_mode": "runtime",
+      "runtime_call": {
+        "entry": "kinetic_energy",
+        "inputs": {
+          "m": {"value": 2, "unit": "kg"},
+          "v": {"value": [3, 4, 0], "unit": "m/s"}
+        },
+        "expected_value": 25.0
+      },
+      "equivalent_variant": "fn kinetic_energy(m: kg, v: vec3<m/s>) -> J {\n    0.5 * m * dot(v, v)\n}",
+      "equivalent_runtime_call": {
+        "entry": "kinetic_energy",
+        "inputs": {
+          "m": {"value": 2000, "unit": "g"},
+          "v": {"value": [0, 3000, 4000], "unit": "mm/s"}
+        },
+        "expected_value": 25.0
+      }
+    },
+    {
+      "id": "physics.classical_mechanics.momentum_flux_junction_balance",
+      "axis": "VALID_CORE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Static mechanical truss node obeys Newton's first law force-flux conservation sum(F_in) = sum(F_out)",
+        "Input load 120 N splits into 75 N and 45 N tension members"
+      ],
+      "argument_or_model": "trait Conserves { F: N; }\ndiagram TrussJoint {\n    node load (out: N);\n    node joint : Conserves (in f_in: N, out strut_a: N, out strut_b: N);\n    node anchor_a (in: N);\n    node anchor_b (in: N);\n    wire load.out -> joint.f_in;\n    wire joint.strut_a -> anchor_a.in;\n    wire joint.strut_b -> anchor_b.in;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Perturbing anchor_b.in from 45 N to 30 N breaks static force balance and triggers conservation_violation.",
+      "check_mode": "static",
+      "system_bindings": {
+        "load.out": 120.0,
+        "anchor_a.in": 75.0,
+        "anchor_b.in": 45.0
+      },
+      "perturbation_bindings": {
+        "load.out": 120.0,
+        "anchor_a.in": 75.0,
+        "anchor_b.in": 30.0
+      }
+    }
+  ]
+}

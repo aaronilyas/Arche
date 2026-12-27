@@ -1,0 +1,115 @@
+{
+  "domain": "chemistry",
+  "subdomain": "chemical_thermodynamics",
+  "cases": [
+    {
+      "id": "chemistry.chemical_thermodynamics.gibbs_equilibrium_positivity",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Thermodynamic equilibrium constant obeys K_eq = exp(-dG0 / (R * T)) at fixed T = 298 K.",
+        "Physical requirement: K_eq > 0 for all real standard Gibbs free energies of reaction dG0."
+      ],
+      "argument_or_model": "field GibbsEquilibrium {\n    T: K;\n    R: J/(mol*K);\n    dG0: J/mol;\n    K_eq: 1;\n    regime: T > 0;\n    regime: K_eq > 0;\n}\nsystem VanTHoffState : GibbsEquilibrium {\n    params: T = 298 K, R = 8.314 J/(mol*K), dG0: J/mol, K_eq = exp(-dG0 / (R * T));\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Confusing K_eq with K_eq - 1 breaks positivity K_eq > 0 for all endergonic reactions dG0 > 0.",
+      "non_vacuity_perturbation": "field GibbsEquilibrium {\n    T: K;\n    R: J/(mol*K);\n    dG0: J/mol;\n    K_eq: 1;\n    regime: T > 0;\n    regime: K_eq > 0;\n}\nsystem VanTHoffState : GibbsEquilibrium {\n    params: T = 298 K, R = 8.314 J/(mol*K), dG0: J/mol, K_eq = exp(-dG0 / (R * T)) - 1;\n}"
+    },
+    {
+      "id": "chemistry.chemical_thermodynamics.dilute_ideal_solution_violation",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Ideal-dilute chemical potential mu = mu0 + R*T*ln(c/c0) assumes unit activity coefficient.",
+        "Idealization envelope restricts solute concentration to c < 100 mol/m^3 (0.1 mol/L).",
+        "A 2.5 mol/L (2500 mol/m^3) brine violates the ideal-dilute assumption."
+      ],
+      "argument_or_model": "field DiluteChemicalPotential {\n    T: K;\n    R: J/(mol*K);\n    c: mol/m^3;\n    c0: mol/m^3;\n    mu0: J/mol;\n    mu: J/mol;\n    regime: T > 0;\n    regime: c > 0;\n    assume: c < 100 mol/m^3;\n}\nsystem ConcentratedBrine : DiluteChemicalPotential {\n    params: T = 298.15 K, R = 8.314462618 J/(mol*K), c = 2500 mol/m^3, c0 = 1000 mol/m^3, mu0 = -240000 J/mol, mu = mu0 + R * T * ln(c / c0);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Lowering c below 100 mol/m^3 satisfies both regime and idealization envelope and flips verdict to ACCEPT."
+    },
+    {
+      "id": "chemistry.chemical_thermodynamics.nonpositive_activity_singularity",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Chemical potential mu = mu0 + R * T * ln(a) requires strictly positive activity a > 0.",
+        "Evaluating ln(a) at a = 0 hits a logarithmic domain singularity."
+      ],
+      "argument_or_model": "field ActivityPotential {\n    T: K;\n    R: J/(mol*K);\n    a: 1;\n    mu0: J/mol;\n    mu: J/mol;\n    regime: T > 0;\n}\nsystem ZeroActivityLimit : ActivityPotential {\n    params: T = 298.15 K, R = 8.314462618 J/(mol*K), a = 0, mu0 = -10000 J/mol, mu = mu0 + R * T * ln(a);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "domain_singularity",
+      "non_vacuity_note": "Setting a = 1 recovers mu = mu0 and passes static verification cleanly."
+    },
+    {
+      "id": "chemistry.chemical_thermodynamics.gibbs_sign_flip_spontaneity",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Endothermic entropy-driven process (dH = 20 kJ/mol, dS = 150 J/(mol*K)) at any temperature above crossover T = dH/dS + (10 K)*(1 + u^2).",
+        "True Gibbs free energy dG = dH - T*dS < 0 holds for all real u above the crossover temperature.",
+        "Adversarial sign error dG = dH + T*dS is dimensionally valid but yields dG > 0 across all u."
+      ],
+      "argument_or_model": "field SpontaneityCheck {\n    T: K;\n    u: 1;\n    dH: J/mol;\n    dS: J/(mol*K);\n    dG: J/mol;\n    regime: T > 0;\n    regime: dG < 0;\n}\nsystem EntropyDrivenWrongSign : SpontaneityCheck {\n    params: dH = 20 kJ/mol, dS = 150 J/(mol*K), u: 1, T = dH / dS + (10 K) * (1 + u^2), dG: J/mol;\n    eq: dG = dH + T * dS;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Fixing the sign to eq: dG = dH - T * dS proves dG < 0 symbolically for all real u."
+    },
+    {
+      "id": "chemistry.chemical_thermodynamics.gibbs_free_energy_unit_rescaling",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Haber-Bosch ammonia synthesis standard data at 298.15 K: dH = -92.2 kJ/mol, dS = -198.7 J/(mol*K).",
+        "Evaluating dH - T*dS in J/mol must match -(T*dS - dH) with kJ/mol and kJ/(mol*K) inputs."
+      ],
+      "argument_or_model": "fn gibbs_free_energy(dH: J/mol, T: K, dS: J/(mol*K)) -> J/mol {\n    dH - T * dS\n}",
+      "runtime_call": {
+        "entry": "gibbs_free_energy",
+        "inputs": {
+          "dH": {"value": -92200.0, "unit": "J/mol"},
+          "T": {"value": 298.15, "unit": "K"},
+          "dS": {"value": -198.7, "unit": "J/(mol*K)"}
+        },
+        "expected_value": -32957.595,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn gibbs_rearranged(enthalpy: kJ/mol, temp: K, entropy: kJ/(mol*K)) -> kJ/mol {\n    -(temp * entropy - enthalpy)\n}",
+      "equivalent_runtime_call": {
+        "entry": "gibbs_rearranged",
+        "inputs": {
+          "enthalpy": {"value": -92.2, "unit": "kJ/mol"},
+          "temp": {"value": 298.15, "unit": "K"},
+          "entropy": {"value": -0.1987, "unit": "kJ/(mol*K)"}
+        },
+        "expected_value": -32957.595,
+        "rtol": 1e-6
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both SI J/mol and rescaled kJ/mol rearranged variants yield identical SI value -32957.595 J/mol and dimension."
+    }
+  ]
+}

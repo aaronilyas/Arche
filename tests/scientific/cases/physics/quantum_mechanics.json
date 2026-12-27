@@ -1,0 +1,109 @@
+{
+  "domain": "physics",
+  "subdomain": "quantum_mechanics",
+  "cases": [
+    {
+      "id": "physics.quantum_mechanics.heisenberg_minimum_uncertainty_bound",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "General chirped Gaussian wavepacket with positive width dx = (1 nm)*(1 + u^2) and chirp parameter w",
+        "Conjugate momentum spread dp = (0.5 * hbar / dx) * (1 + w^2) satisfies Heisenberg bound dx * dp >= 0.5 * hbar non-trivially over (u, w)"
+      ],
+      "argument_or_model": "field HeisenbergBound {\n    hbar: J*s; u: 1; w: 1; dx: m; dp: kg*m/s; prod: J*s;\n    regime: hbar > 0; regime: dx > 0; regime: prod >= 0.5 * hbar;\n}\nsystem ChirpedWavepacket : HeisenbergBound {\n    params: hbar = 1.054571817e-34 J*s, u: 1, w: 1, dx = (1 nm) * (1 + u^2),\n            dp = (0.5 * hbar / dx) * (1 + w^2), prod = dx * dp;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping chirp contribution (1 + w^2) to (1 - w^2) violates prod >= 0.5 * hbar for every nonzero w.",
+      "check_mode": "certify",
+      "non_vacuity_perturbation": "field HeisenbergBound {\n    hbar: J*s; u: 1; w: 1; dx: m; dp: kg*m/s; prod: J*s;\n    regime: hbar > 0; regime: dx > 0; regime: prod >= 0.5 * hbar;\n}\nsystem ChirpedWavepacket : HeisenbergBound {\n    params: hbar = 1.054571817e-34 J*s, u: 1, w: 1, dx = (1 nm) * (1 + u^2),\n            dp = (0.5 * hbar / dx) * (1 - w^2), prod = dx * dp;\n}"
+    },
+    {
+      "id": "physics.quantum_mechanics.sub_planck_phase_space_violation",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Heisenberg uncertainty principle forbids simultaneous localization with dx * dp < hbar / 2",
+        "dx = 1e-11 m and dp = 1e-24 kg*m/s give product 1e-35 J*s < 5.27e-35 J*s"
+      ],
+      "argument_or_model": "field QuantumPhaseSpace {\n    hbar: J*s; dx: m; dp: kg*m/s; prod: J*s;\n    regime: dx > 0; regime: dp > 0; regime: prod >= 0.5 * hbar;\n}\nsystem OverlocalizedElectron : QuantumPhaseSpace {\n    params: hbar = 1.054571817e-34 J*s, dx = 1e-11 m, dp = 1e-24 kg*m/s, prod = dx * dp;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "Increasing dp to 1e-23 kg*m/s raises dx * dp above hbar / 2.",
+      "check_mode": "static"
+    },
+    {
+      "id": "physics.quantum_mechanics.de_broglie_wavelength_momentum_energy_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Non-relativistic de Broglie wavelength lambda = h/(m*v) equals h/sqrt(2*m*E_kin)",
+        "Electron at v = 1000 km/s (E_kin = 2.842815 eV) gives identical wavelength 7.2739e-10 m"
+      ],
+      "argument_or_model": "fn de_broglie_lambda(m: kg, v: m/s) -> m {\n    let h = 6.62607015e-34 J*s;\n    h / (m * v)\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both momentum and kinetic-energy (eV) formulations return 7.273895e-10 m with length dimension.",
+      "check_mode": "runtime",
+      "runtime_call": {
+        "entry": "de_broglie_lambda",
+        "inputs": {
+          "m": {"value": 9.1093837015e-31, "unit": "kg"},
+          "v": {"value": 1000, "unit": "km/s"}
+        },
+        "expected_value": 7.273895092708291e-10,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn de_broglie_lambda(m: kg, E_kin: J) -> m {\n    let h = 6.62607015e-34 J*s;\n    h / sqrt(2 * m * E_kin)\n}",
+      "equivalent_runtime_call": {
+        "entry": "de_broglie_lambda",
+        "inputs": {
+          "m": {"value": 9.1093837015e-31, "unit": "kg"},
+          "E_kin": {"value": 2.8428150485060205, "unit": "eV"}
+        },
+        "expected_value": 7.273895092708291e-10,
+        "rtol": 1e-6
+      }
+    },
+    {
+      "id": "physics.quantum_mechanics.non_hermitian_hamiltonian_unitarity_violation",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["hilbert_space_operators"],
+      "formalism": "operator_hilbert",
+      "premises": [
+        "Stone's theorem requires a self-adjoint Hamiltonian H = H^dagger for unitary norm-preserving time evolution U(t) = exp(-i*H*t/hbar)",
+        "Adversarial non-Hermitian operator H = p_hat^2/(2*m) + i*gamma*x_hat (gamma > 0, dimensionally J) violates H = H^dagger and norm conservation"
+      ],
+      "argument_or_model": "Hamiltonian H = p_hat^2 / (2*m) + i * gamma * x_hat on L^2(R) with gamma: N > 0; claim U(t) = exp(-i*H*t/hbar) satisfies U(t)^dagger * U(t) = I and d/dt ||psi(t)||^2 = 0.",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "symmetry_or_operator_violation",
+      "non_vacuity_note": "Removing the anti-Hermitian imaginary potential term i*gamma*x_hat restores H = H^dagger and unitarity."
+    },
+    {
+      "id": "physics.quantum_mechanics.canonical_commutator_ehrenfest_evolution",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "frontier",
+      "requires": ["hilbert_space_operators", "symbolic_calculus_pde"],
+      "formalism": "operator_hilbert",
+      "premises": [
+        "Canonical commutation relation [x_hat, p_hat] = i*hbar on Schwartz domain of L^2(R)",
+        "Self-adjoint Hamiltonian H = p_hat^2/(2*m) + V(x_hat) with smooth real potential V(x)"
+      ],
+      "argument_or_model": "From i*hbar*ddt(psi) = H*psi and [x_hat, p_hat] = i*hbar, prove Ehrenfest's theorem ddt(<p_hat>) = -<dV/dx> and probability current continuity ddt(|psi|^2) + div(J_prob) = 0.",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Perturbing the canonical commutator sign or adding a non-real potential breaks Ehrenfest's theorem and probability conservation."
+    }
+  ]
+}

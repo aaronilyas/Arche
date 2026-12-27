@@ -1,0 +1,109 @@
+{
+  "domain": "physics",
+  "subdomain": "relativity",
+  "cases": [
+    {
+      "id": "physics.relativity.energy_momentum_dispersion_positivity",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Special-relativistic dispersion relation E^2 = (m*c^2)^2 + (p*c)^2 with squared Lorentz factor gamma^2 = 1 + (p/(m*c))^2",
+        "For all real 3-momenta p, E^2 >= (m*c^2)^2 and gamma^2 >= 1 hold universally"
+      ],
+      "argument_or_model": "field SpecialRelativity {\n    m: kg; c: m/s; p: kg*m/s; E0_sq: J^2; E_sq: J^2; gamma_sq: 1;\n    regime: m > 0; regime: c > 0; regime: E_sq >= E0_sq; regime: gamma_sq >= 1;\n}\nsystem FreeRelativisticParticle : SpecialRelativity {\n    params: m = 9.1093837015e-31 kg, c = 299792458 m/s, p: kg*m/s,\n            E0_sq = (m * c^2)^2, E_sq = E0_sq + (p * c)^2,\n            gamma_sq = 1 + (p / (m * c))^2;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping to spacelike E_sq = E0_sq - (p * c)^2 violates E_sq >= E0_sq for any nonzero p.",
+      "check_mode": "certify",
+      "non_vacuity_perturbation": "field SpecialRelativity {\n    m: kg; c: m/s; p: kg*m/s; E0_sq: J^2; E_sq: J^2; gamma_sq: 1;\n    regime: m > 0; regime: c > 0; regime: E_sq >= E0_sq; regime: gamma_sq >= 1;\n}\nsystem FreeRelativisticParticle : SpecialRelativity {\n    params: m = 9.1093837015e-31 kg, c = 299792458 m/s, p: kg*m/s,\n            E0_sq = (m * c^2)^2, E_sq = E0_sq - (p * c)^2,\n            gamma_sq = 1 + (p / (m * c))^2;\n}"
+    },
+    {
+      "id": "physics.relativity.superluminal_particle_regime",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Timelike massive worldline requires subluminal speed v < c = 299792458 m/s",
+        "Particle speed v = 3.2e8 m/s violates causality and yields imaginary Lorentz factor"
+      ],
+      "argument_or_model": "field SubluminalKinematics {\n    v: m/s; c: m/s; beta: 1;\n    regime: c > 0; regime: v >= 0; regime: v < c; regime: beta < 1;\n}\nsystem SuperluminalClaim : SubluminalKinematics {\n    params: c = 299792458 m/s, v = 3.2e8 m/s, beta = v / c;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "Lowering v below c = 299792458 m/s restores a valid timelike worldline.",
+      "check_mode": "static"
+    },
+    {
+      "id": "physics.relativity.invariant_rest_energy_lorentz_boost",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Minkowski four-momentum norm sqrt(E^2 - (p*c)^2) = m*c^2 is Lorentz-boost invariant",
+        "Rest frame (beta = 0) and boosted frame (beta = 0.6, gamma = 1.25) yield identical electron rest energy"
+      ],
+      "argument_or_model": "fn invariant_rest_energy(E: J, p: kg*m/s) -> J {\n    let c = 299792458 m/s;\n    sqrt(E^2 - (p * c)^2)\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Rest frame and beta = 0.6 boosted frame return identical invariant rest energy 8.187106e-14 J.",
+      "check_mode": "runtime",
+      "runtime_call": {
+        "entry": "invariant_rest_energy",
+        "inputs": {
+          "E": {"value": 8.187105776823886e-14, "unit": "J"},
+          "p": {"value": 0.0, "unit": "kg*m/s"}
+        },
+        "expected_value": 8.187105776823886e-14,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn invariant_rest_energy(E: J, p: kg*m/s) -> J {\n    let c = 299792458 m/s;\n    sqrt((E - p * c) * (E + p * c))\n}",
+      "equivalent_runtime_call": {
+        "entry": "invariant_rest_energy",
+        "inputs": {
+          "E": {"value": 1.0233882221029857e-13, "unit": "J"},
+          "p": {"value": 2.0481934469608377e-22, "unit": "kg*m/s"}
+        },
+        "expected_value": 8.187105776823886e-14,
+        "rtol": 1e-6
+      }
+    },
+    {
+      "id": "physics.relativity.non_covariant_curved_spacetime_divergence",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["tensor_calculus"],
+      "formalism": "tensor_geometry",
+      "premises": [
+        "General covariance in curved Schwarzschild spacetime requires covariant conservation nabla_mu T^{mu nu} = 0",
+        "Replacing covariant divergence with coordinate partial derivative partial_mu T^{mu nu} = 0 drops Christoffel connection terms Gamma^mu_{mu lambda} T^{lambda nu}"
+      ],
+      "argument_or_model": "On Schwarzschild metric g_{mu nu} with non-vanishing Christoffel symbols Gamma^alpha_{beta gamma}, claim ordinary partial divergence partial_mu T^{mu nu} = 0 is a generally covariant conservation law for stress-energy tensor T^{mu nu}.",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "symmetry_or_operator_violation",
+      "non_vacuity_note": "Restoring the Levi-Civita connection terms recovers covariant conservation nabla_mu T^{mu nu} = 0."
+    },
+    {
+      "id": "physics.relativity.einstein_bianchi_covariant_conservation",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "frontier",
+      "requires": ["tensor_calculus", "symbolic_calculus_pde"],
+      "formalism": "tensor_geometry",
+      "premises": [
+        "Pseudo-Riemannian metric g_{mu nu} with metric-compatible torsion-free Levi-Civita connection nabla",
+        "Einstein field equations G_{mu nu} + Lambda * g_{mu nu} = (8*pi*G / c^4) * T_{mu nu} and contracted Bianchi identity nabla^mu G_{mu nu} = 0"
+      ],
+      "argument_or_model": "From metric compatibility nabla^mu g_{mu nu} = 0 and contracted Bianchi identity nabla^mu G_{mu nu} = 0, deduce covariant stress-energy conservation nabla^mu T_{mu nu} = 0.",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Replacing G_{mu nu} with the Ricci tensor R_{mu nu} breaks the contracted Bianchi identity and covariant conservation."
+    }
+  ]
+}

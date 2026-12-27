@@ -1,0 +1,127 @@
+{
+  "domain": "engineering",
+  "subdomain": "circuits_lumped_systems",
+  "cases": [
+    {
+      "id": "engineering.circuits_lumped_systems.passive_rlc_energy_dissipation_valid",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "R > 0, L > 0, C > 0 for passive linear lumped RLC elements",
+        "E_stored = 0.5 * C * V_cap^2 + 0.5 * L * I_L^2 >= 0 for all real V_cap, I_L",
+        "P_diss = I_L^2 * R >= 0 under the passive sign convention"
+      ],
+      "argument_or_model": "trait HasLinearRLC {\n    R: Ohm;\n    L: H;\n    C: F;\n    V_cap: V;\n    I_L: A;\n}\n\nfield PassiveRLCCircuit : HasLinearRLC {\n    E_stored: J;\n    P_diss: W;\n    regime: R > 0;\n    regime: L > 0;\n    regime: C > 0;\n    regime: E_stored >= 0;\n    regime: P_diss >= 0;\n}\n\nsystem SeriesRLC : PassiveRLCCircuit {\n    params: R = 10 Ohm, L = 1 mH, C = 100 uF;\n    eq: E_stored = 0.5 * C * V_cap^2 + 0.5 * L * I_L^2;\n    eq: P_diss = I_L^2 * R;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping passive ohmic dissipation to active negative dissipation (`P_diss = -I_L^2 * R`) is refuted by the symbolic prover at `I_L = 1.0`.",
+      "check_mode": "certify",
+      "non_vacuity_perturbation": "trait HasLinearRLC {\n    R: Ohm;\n    L: H;\n    C: F;\n    V_cap: V;\n    I_L: A;\n}\n\nfield PassiveRLCCircuit : HasLinearRLC {\n    E_stored: J;\n    P_diss: W;\n    regime: R > 0;\n    regime: L > 0;\n    regime: C > 0;\n    regime: E_stored >= 0;\n    regime: P_diss >= 0;\n}\n\nsystem SeriesRLC : PassiveRLCCircuit {\n    params: R = 10 Ohm, L = 1 mH, C = 100 uF;\n    eq: E_stored = 0.5 * C * V_cap^2 + 0.5 * L * I_L^2;\n    eq: P_diss = -I_L^2 * R;\n}"
+    },
+    {
+      "id": "engineering.circuits_lumped_systems.dielectric_breakdown_regime",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Linear capacitor idealization requires |V_cap| < 100 V dielectric rating",
+        "Operating point V_cap = 150 V exceeds dielectric breakdown voltage while remaining dimensionally valid"
+      ],
+      "argument_or_model": "trait HasDielectric {\n    R: Ohm;\n    C: F;\n    V_cap: V;\n}\n\nfield RatedCapacitor : HasDielectric {\n    tau: s;\n    P_diss: W;\n    regime: R > 0;\n    regime: C > 0;\n    regime: tau > 0;\n    regime: P_diss >= 0;\n    assume: abs(V_cap) < 100 V;\n}\n\nsystem OvervoltageRC : RatedCapacitor {\n    params: R = 1 kOhm, C = 10 uF, V_cap = 150 V, tau = R * C, P_diss = V_cap^2 / R;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Rejects solely via E0011 idealization violation on `abs(V_cap) < 100 V` (150 V >= 100 V) with all positive RC regimes satisfied.",
+      "check_mode": "static"
+    },
+    {
+      "id": "engineering.circuits_lumped_systems.kcl_nodal_leak_unsound",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Kirchhoff's Current Law requires sum of currents entering a conserving node to equal sum leaving: bus.i == bus.i_r + bus.i_l",
+        "All ports are dimensionally consistent (Current in A, Voltage in V), but 5.0 A supply vs 2.0 A + 1.5 A branch loads leaks 1.5 A"
+      ],
+      "argument_or_model": "import core::traits;\n\ndiagram ParallelKCL {\n    node supply (out i: Current, out v: Voltage);\n    node bus : Conserves (in i: Current, in v: Voltage, out i_r: Current, out i_l: Current);\n    node r_branch (in i: Current);\n    node l_branch (in i: Current);\n    wire supply.i -> bus.i;\n    wire supply.v -> bus.v;\n    wire bus.i_r -> r_branch.i;\n    wire bus.i_l -> l_branch.i;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "conservation_violation",
+      "non_vacuity_note": "Syntactically and dimensionally valid KCL hypergraph; rejected specifically for 1.5 A nodal flux residual (balanced 2.0 A + 3.0 A = 5.0 A passes).",
+      "check_mode": "static",
+      "system_bindings": {
+        "supply.i": 5.0,
+        "r_branch.i": 2.0,
+        "l_branch.i": 1.5
+      }
+    },
+    {
+      "id": "engineering.circuits_lumped_systems.conductance_unit_rescaling_equivalence",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Ohmic power dissipation P = V^2 / R is invariant under SI prefix rescaling (5000 mV, 1 kOhm) and dual conductance reformulation P = G * V^2 (5 V, 1 mS)",
+        "Both formulations yield identical scalar power 0.025 W with SI dimension [2, 1, -3, 0, 0, 0, 0]"
+      ],
+      "argument_or_model": "fn resistor_power(V_in: V, R: Ohm) -> W {\n    (V_in * V_in) / R\n}\n\nfn eval_scaled() -> W {\n    resistor_power(5000 mV, 1 kOhm)\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Verifies both exact power magnitude (0.025 W) and SI dimension tuple across resistance-in-kOhm/mV and conductance-in-mS/V formulations.",
+      "check_mode": "runtime",
+      "runtime_call": {
+        "entry": "eval_scaled",
+        "inputs": {},
+        "expected_value": 0.025,
+        "rtol": 1e-9
+      },
+      "equivalent_variant": "fn conductance_power(V_in: V, G: S) -> W {\n    G * V_in * V_in\n}\n\nfn eval_conductance() -> W {\n    conductance_power(5 V, 1 mS)\n}",
+      "equivalent_runtime_call": {
+        "entry": "eval_conductance",
+        "inputs": {},
+        "expected_value": 0.025,
+        "rtol": 1e-9
+      }
+    },
+    {
+      "id": "engineering.circuits_lumped_systems.underdamped_rlc_transient_rollout_valid",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Series RLC transient obeys dV_cap/dt = I_L / C and dI_L/dt = -(V_cap + R * I_L) / L",
+        "For R = 2 Ohm, L = 1 H, C = 0.25 F, V_cap(0) = 10 V, I_L(0) = 0 A: alpha = 1 s^-1, omega_d = sqrt(3) rad/s",
+        "Analytic solution at t = 3.0 s is V_cap(3) = 10 * exp(-3) * (cos(3*sqrt(3)) + sin(3*sqrt(3))/sqrt(3)) = -0.02289494 V"
+      ],
+      "argument_or_model": "trait HasSeriesRLC {\n    R: Ohm;\n    L: H;\n    C: F;\n    V_cap: V;\n    I_L: A;\n}\n\nfield DampedRLC : HasSeriesRLC {\n    E_stored: J;\n    P_diss: W;\n    regime: R > 0;\n    regime: L > 0;\n    regime: C > 0;\n    regime: E_stored >= 0;\n    regime: P_diss >= 0;\n    assume: abs(V_cap) < 100 V;\n}\n\nsystem UnderdampedRLC : DampedRLC {\n    params: R = 2 Ohm, L = 1 H, C = 0.25 F, V_cap = 10 V, I_L = 0 A;\n    eq: ddt(V_cap) = I_L / C;\n    eq: ddt(I_L) = -(V_cap + R * I_L) / L;\n    eq: E_stored = 0.5 * C * V_cap^2 + 0.5 * L * I_L^2;\n    eq: P_diss = I_L^2 * R;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping resistor damping sign (`-(V_cap - R * I_L) / L`, active negative resistance) amplifies oscillation to >196 V, violating `abs(V_cap) < 100 V` and the analytic decay observable.",
+      "check_mode": "simulate",
+      "sim_config": {
+        "system": "UnderdampedRLC",
+        "state": {
+          "V_cap": 10.0,
+          "I_L": 0.0
+        },
+        "steps": 150,
+        "dt": 0.02,
+        "method": "rk4",
+        "observable_key": "V_cap",
+        "expected_value": -0.02289494,
+        "rtol": 1e-3,
+        "atol": 1e-6
+      },
+      "non_vacuity_perturbation": "trait HasSeriesRLC {\n    R: Ohm;\n    L: H;\n    C: F;\n    V_cap: V;\n    I_L: A;\n}\n\nfield DampedRLC : HasSeriesRLC {\n    E_stored: J;\n    P_diss: W;\n    regime: R > 0;\n    regime: L > 0;\n    regime: C > 0;\n    regime: E_stored >= 0;\n    regime: P_diss >= 0;\n    assume: abs(V_cap) < 100 V;\n}\n\nsystem UnderdampedRLC : DampedRLC {\n    params: R = 2 Ohm, L = 1 H, C = 0.25 F, V_cap = 10 V, I_L = 0 A;\n    eq: ddt(V_cap) = I_L / C;\n    eq: ddt(I_L) = -(V_cap - R * I_L) / L;\n    eq: E_stored = 0.5 * C * V_cap^2 + 0.5 * L * I_L^2;\n    eq: P_diss = I_L^2 * R;\n}"
+    }
+  ]
+}

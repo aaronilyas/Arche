@@ -1,0 +1,118 @@
+{
+  "domain": "physics",
+  "subdomain": "electromagnetism_optics",
+  "cases": [
+    {
+      "id": "physics.electromagnetism_optics.em_field_energy_density_positivity",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Vacuum electromagnetic energy density u_em = 0.5*eps0*E^2 + 0.5*B^2/mu0",
+        "eps0 > 0 and mu0 > 0 imply u_em >= 0 for all real electric and magnetic field amplitudes E, B"
+      ],
+      "argument_or_model": "field VacuumElectromagnetism {\n    eps0: F/m; mu0: H/m; E: V/m; B: T; u_em: J/m^3;\n    regime: eps0 > 0; regime: mu0 > 0; regime: u_em >= 0;\n}\nsystem MaxwellEnergy : VacuumElectromagnetism {\n    params: eps0 = 8.8541878128e-12 F/m, mu0 = 1.25663706212e-6 H/m,\n            E: V/m, B: T, u_em = 0.5 * eps0 * E^2 + 0.5 * B^2 / mu0;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Flipping the magnetic energy sign to -0.5 * B^2 / mu0 violates u_em >= 0 when B != 0.",
+      "check_mode": "certify",
+      "non_vacuity_perturbation": "field VacuumElectromagnetism {\n    eps0: F/m; mu0: H/m; E: V/m; B: T; u_em: J/m^3;\n    regime: eps0 > 0; regime: mu0 > 0; regime: u_em >= 0;\n}\nsystem MaxwellEnergy : VacuumElectromagnetism {\n    params: eps0 = 8.8541878128e-12 F/m, mu0 = 1.25663706212e-6 H/m,\n            E: V/m, B: T, u_em = 0.5 * eps0 * E^2 - 0.5 * B^2 / mu0;\n}"
+    },
+    {
+      "id": "physics.electromagnetism_optics.snell_total_internal_reflection_boundary",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Snell's law for real refracted ray requires sin(theta2) = (n1/n2)*sin(theta1) <= 1",
+        "Glass-to-air interface (n1 = 1.5, n2 = 1.0) at theta1 = 0.9 rad exceeds critical angle"
+      ],
+      "argument_or_model": "field SnellRefraction {\n    n1: 1; n2: 1; theta1: rad; sin_theta2: 1;\n    regime: n1 >= 1; regime: n2 >= 1; regime: sin_theta2 <= 1;\n}\nsystem BeyondCriticalAngle : SnellRefraction {\n    params: n1 = 1.5, n2 = 1.0, theta1 = 0.9 rad, sin_theta2 = (n1 / n2) * sin(theta1);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "Reducing theta1 below arcsin(1/1.5) = 0.7297 rad restores a real refracted ray.",
+      "check_mode": "static"
+    },
+    {
+      "id": "physics.electromagnetism_optics.poynting_splitter_power_creation",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Lossless passive beam splitter conserves optical Poynting power P_in = P_refl + P_trans",
+        "Claimed outputs 4.0 W + 7.5 W = 11.5 W exceed 10.0 W laser input while matching W dimensions"
+      ],
+      "argument_or_model": "trait Conserves { P: W; }\ndiagram OpticalSplitter {\n    node laser (out: W);\n    node splitter : Conserves (in inc: W, out refl: W, out trans: W);\n    node det_r (in: W);\n    node det_t (in: W);\n    wire laser.out -> splitter.inc;\n    wire splitter.refl -> det_r.in;\n    wire splitter.trans -> det_t.in;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "conservation_violation",
+      "non_vacuity_note": "Setting det_t.in to 6.0 W restores exact Poynting flux conservation.",
+      "check_mode": "static",
+      "system_bindings": {
+        "laser.out": 10.0,
+        "det_r.in": 4.0,
+        "det_t.in": 7.5
+      }
+    },
+    {
+      "id": "physics.electromagnetism_optics.coulomb_force_unit_and_form_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Electrostatic Coulomb force |q1*q2|/(4*pi*eps0*r^2) equals k_e*|q1*q2|/r^2",
+        "Unit rescaling from (C, m) to (uC, cm) preserves force magnitude and dimension N"
+      ],
+      "argument_or_model": "fn coulomb_force(q1: C, q2: C, r: m) -> N {\n    let eps0 = 8.8541878128e-12 F/m;\n    let pi = 3.141592653589793;\n    abs(q1 * q2) / (4 * pi * eps0 * r^2)\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both formulations and unit scales yield 1.797510358 N with identical force dimension.",
+      "check_mode": "runtime",
+      "runtime_call": {
+        "entry": "coulomb_force",
+        "inputs": {
+          "q1": {"value": 1e-6, "unit": "C"},
+          "q2": {"value": 2e-6, "unit": "C"},
+          "r": {"value": 0.1, "unit": "m"}
+        },
+        "expected_value": 1.7975103584522343,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn coulomb_force(q1: C, q2: C, r: m) -> N {\n    let k_e = 8.987551792261171e9 N*m^2/C^2;\n    k_e * abs(q1 * q2) / r^2\n}",
+      "equivalent_runtime_call": {
+        "entry": "coulomb_force",
+        "inputs": {
+          "q1": {"value": 1, "unit": "uC"},
+          "q2": {"value": 2, "unit": "uC"},
+          "r": {"value": 10, "unit": "cm"}
+        },
+        "expected_value": 1.7975103584522343,
+        "rtol": 1e-6
+      }
+    },
+    {
+      "id": "physics.electromagnetism_optics.coulomb_zero_separation_singularity",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "premises": [
+        "Point-charge electrostatic potential phi = q / (4*pi*eps0*r) diverges at r = 0",
+        "Evaluating at zero separation triggers a domain singularity"
+      ],
+      "argument_or_model": "field PointChargePotential {\n    q: C; eps0: F/m; r: m; phi: V;\n    regime: eps0 > 0;\n}\nsystem CoincidentCharge : PointChargePotential {\n    params: q = 1e-9 C, eps0 = 8.8541878128e-12 F/m, r = 0 m,\n            phi = q / (4 * 3.141592653589793 * eps0 * r);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "domain_singularity",
+      "non_vacuity_note": "Setting r > 0 removes the division-by-zero singularity and yields a finite potential.",
+      "check_mode": "static"
+    }
+  ]
+}

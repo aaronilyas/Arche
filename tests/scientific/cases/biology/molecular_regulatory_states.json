@@ -1,0 +1,91 @@
+{
+  "domain": "biology",
+  "subdomain": "molecular_regulatory_states",
+  "cases": [
+    {
+      "id": "biology.molecular_regulatory_states.hill_activation_bounded_expression",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Cooperative Hill activation (n = 2) steady-state transcript concentration: m_ss = (alpha_max / delta) * X^2 / (K_d^2 + X^2)",
+        "For all transcription factor concentrations X, m_ss satisfies 0 <= m_ss < alpha_max / delta"
+      ],
+      "argument_or_model": "// Symbolic proof of cooperative Hill (n=2) steady-state mRNA bounds.\nfield HillActivation {\n    alpha_max: mol/(m^3*s);\n    delta: 1/s;\n    m_max: mol/m^3;\n    K_d: mol/m^3;\n    X: mol/m^3;\n    m_ss: mol/m^3;\n    regime: m_ss >= 0;\n    regime: m_ss < m_max;\n}\nsystem CooperativePromoter : HillActivation {\n    params:\n        alpha_max = 10 umol/(L*s),\n        delta = 0.5 s^-1,\n        m_max = alpha_max / delta,\n        K_d = 5 umol/L,\n        X: mol/m^3,\n        m_ss: mol/m^3;\n    eq: m_ss = m_max * X^2 / (K_d^2 + X^2);\n}",
+      "non_vacuity_perturbation": "// Replacing saturating Hill occupancy with unbounded linear-plus-quadratic activation breaks m_ss < m_max.\nfield HillActivation {\n    alpha_max: mol/(m^3*s);\n    delta: 1/s;\n    m_max: mol/m^3;\n    K_d: mol/m^3;\n    X: mol/m^3;\n    m_ss: mol/m^3;\n    regime: m_ss >= 0;\n    regime: m_ss < m_max;\n}\nsystem CooperativePromoter : HillActivation {\n    params:\n        alpha_max = 10 umol/(L*s),\n        delta = 0.5 s^-1,\n        m_max = alpha_max / delta,\n        K_d = 5 umol/L,\n        X: mol/m^3,\n        m_ss: mol/m^3;\n    eq: m_ss = m_max * (K_d^2 + 2 * X^2) / (K_d^2 + X^2);\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Adding an unphysical promoter-amplification numerator (K_d^2 + 2*X^2) breaks the transcriptional saturation ceiling m_ss < m_max, flipping ACCEPT to REJECT."
+    },
+    {
+      "id": "biology.molecular_regulatory_states.hill_repression_negative_tf_regime",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Hill transcriptional repression rate = alpha_max * K_d^2 / (K_d^2 + R^2) requires nonnegative repressor concentration R >= 0",
+        "Evaluating the promoter at negative repressor concentration R = -2 umol/L violates physical positivity"
+      ],
+      "argument_or_model": "// Hill repression model violated by unphysical negative repressor concentration.\nfield HillRepression {\n    alpha_max: mol/(m^3*s);\n    K_d: mol/m^3;\n    R: mol/m^3;\n    rate: mol/(m^3*s);\n    regime: alpha_max > 0;\n    regime: K_d > 0;\n    regime: R >= 0;\n}\nsystem NegativeRepressor : HillRepression {\n    params:\n        alpha_max = 8 umol/(L*s),\n        K_d = 4 umol/L,\n        R = -2 umol/L,\n        rate = alpha_max * K_d^2 / (K_d^2 + R^2);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "Even though R^2 > 0 yields a positive algebraic transcription rate, the regime check catches the unphysical negative concentration R = -2 umol/L."
+    },
+    {
+      "id": "biology.molecular_regulatory_states.hill_activation_repression_complement_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Two-state promoter occupancy identity: bound activator fraction theta_act = X^2/(K_d^2 + X^2) and unbound repressor fraction theta_rep = K_d^2/(K_d^2 + X^2) sum to 1",
+        "Invariance between dimensional concentration form (umol/L) and dimensionless fold-concentration form u = X / K_d"
+      ],
+      "argument_or_model": "// Dimensional Hill (n=2) promoter occupancy conservation.\nfield PromoterOccupancy {\n    K_d: mol/m^3;\n    X: mol/m^3;\n    theta_act: 1;\n    theta_rep: 1;\n    total: 1;\n    regime: total == 1;\n}\nsystem DimensionalHill : PromoterOccupancy {\n    params:\n        K_d = 5 umol/L,\n        X: mol/m^3, theta_act: 1, theta_rep: 1, total: 1;\n    eq: theta_act = X^2 / (K_d^2 + X^2);\n    eq: theta_rep = K_d^2 / (K_d^2 + X^2);\n    eq: total = theta_act + theta_rep;\n}",
+      "equivalent_variant": "// Dimensionless fold-concentration u = X / K_d form of Hill occupancy conservation.\nfield ScaledPromoter {\n    u: 1;\n    theta_on: 1;\n    theta_off: 1;\n    sum_occ: 1;\n    regime: sum_occ == 1;\n}\nsystem DimensionlessHill : ScaledPromoter {\n    params: u: 1, theta_on: 1, theta_off: 1, sum_occ: 1;\n    eq: theta_on = u^2 / (1 + u^2);\n    eq: theta_off = 1 / (1 + u^2);\n    eq: sum_occ = theta_on + theta_off;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both dimensional (X, K_d in umol/L) and dimensionless (u = X / K_d) Hill occupancy encodings certify exact total occupancy == 1."
+    },
+    {
+      "id": "biology.molecular_regulatory_states.toggle_switch_bistable_attractors_frontier",
+      "axis": "VALID_CORE",
+      "tier": "tier2_deep",
+      "status": "frontier",
+      "requires": ["process_calculus_model_checking"],
+      "formalism": "state_machine",
+      "premises": [
+        "Gardner-Cantor-Collins genetic toggle switch with mutually repressing genes LacI and TetR under asynchronous Boolean update",
+        "States (LacI=1, TetR=0) and (LacI=0, TetR=1) are the exact two stable point attractors, and transient IPTG pulse induces switching"
+      ],
+      "argument_or_model": "grn ToggleSwitch {\n  state: LacI: bool, TetR: bool;\n  update_async: LacI' = !TetR, TetR' = !LacI;\n  verify_ctl: attractors() == {(1, 0), (0, 1)};\n  verify_ctl: init(1, 0) & pulse(IPTG) => EF(AG(LacI == 0 & TetR == 1));\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Requires CTL/process-calculus state-space model checking to certify bistable attractors; deleting mutual repression collapses the network to a single trivial attractor."
+    },
+    {
+      "id": "biology.molecular_regulatory_states.regulatory_unreachable_coexpression_violation",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["process_calculus_model_checking"],
+      "formalism": "state_machine",
+      "premises": [
+        "Mutual-repression Boolean gene regulatory circuit: A' = !B, B' = !A",
+        "Falsely claims co-expressed state (A=1, B=1) is a stable invariant attractor AG(A=1 & B=1)"
+      ],
+      "argument_or_model": "grn MutualRepression {\n  state: A: bool, B: bool;\n  update_async: A' = !B, B' = !A;\n  verify_ctl: init(1, 1) => AG(A == 1 & B == 1);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regulatory_reachability_violation",
+      "non_vacuity_note": "State (1, 1) transitions out to (0, 1) or (1, 0) under asynchronous update, so AG(A=1 & B=1) is falsified by a 1-step counterexample trace."
+    }
+  ]
+}

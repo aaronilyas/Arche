@@ -1,0 +1,111 @@
+{
+  "domain": "chemistry",
+  "subdomain": "quantum_computational_chem",
+  "cases": [
+    {
+      "id": "chemistry.quantum_computational_chem.vibrational_zpe_positivity",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Quantum harmonic oscillator vibrational energy is E_v = h * nu * (v + 0.5) with v = n_q^2 >= 0.",
+        "Zero-point energy E_zpe = 0.5 * h * nu is strictly positive for the HCl stretch (nu = 8.95e13 Hz).",
+        "Every vibrational level satisfies E_v >= E_zpe for all real n_q."
+      ],
+      "argument_or_model": "field VibrationalOscillator {\n    h_planck: J*s;\n    nu: Hz;\n    n_q: 1;\n    v: 1;\n    E_zpe: J;\n    E_v: J;\n    regime: nu > 0;\n    regime: E_zpe > 0;\n    regime: E_v >= E_zpe;\n}\nsystem HClStretch : VibrationalOscillator {\n    params: h_planck = 6.62607015e-34 J*s, nu = 8.95e13 Hz, E_zpe = 0.5 * h_planck * nu, n_q: 1, v: 1, E_v: J;\n    eq: v = n_q^2;\n    eq: E_v = h_planck * nu * (v + 0.5);\n}",
+      "non_vacuity_perturbation": "field VibrationalOscillator {\n    h_planck: J*s;\n    nu: Hz;\n    n_q: 1;\n    v: 1;\n    E_zpe: J;\n    E_v: J;\n    regime: nu > 0;\n    regime: E_zpe > 0;\n    regime: E_v >= E_zpe;\n}\nsystem HClStretch : VibrationalOscillator {\n    params: h_planck = 6.62607015e-34 J*s, nu = 8.95e13 Hz, E_zpe = 0.5 * h_planck * nu, n_q: 1, v: 1, E_v: J;\n    eq: v = n_q^2;\n    eq: E_v = h_planck * nu * v;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Dropping the +0.5 zero-point term fails regime: E_v >= E_zpe at ground state n_q = 0 (E_v = 0 < E_zpe)."
+    },
+    {
+      "id": "chemistry.quantum_computational_chem.anharmonic_dissociation_regime",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Harmonic vibrational model E_harm = h * nu * (v + 0.5) is valid only well below bond dissociation D_e.",
+        "For H2 (nu = 1.32e14 Hz, D_e = 7.6e-19 J), exciting to v = 12 gives E_harm = 1.093e-18 J > D_e.",
+        "Exceeding D_e violates the bound-state harmonic idealization."
+      ],
+      "argument_or_model": "field HarmonicBond {\n    h_planck: J*s;\n    nu: Hz;\n    v: 1;\n    D_e: J;\n    E_harm: J;\n    regime: nu > 0;\n    regime: v >= 0;\n    assume: E_harm < D_e;\n}\nsystem OverexcitedH2 : HarmonicBond {\n    params: h_planck = 6.62607015e-34 J*s, nu = 1.32e14 Hz, v = 12, D_e = 7.6e-19 J, E_harm = h_planck * nu * (v + 0.5);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Evaluating at low vibrational quantum number v = 1 yields E_harm = 1.31e-19 J < D_e and passes."
+    },
+    {
+      "id": "chemistry.quantum_computational_chem.photon_energy_wavelength_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Electronic excitation photon energy obeys E = h * c / lambda = h * nu.",
+        "A 250 nm UV transition must yield identical SI energy whether parameterized by nm or um via frequency."
+      ],
+      "argument_or_model": "fn photon_energy_wavelength(wavelength: nm) -> J {\n    let h_planck = 6.62607015e-34 J*s;\n    let c_light = 2.99792458e8 m/s;\n    h_planck * c_light / wavelength\n}",
+      "runtime_call": {
+        "entry": "photon_energy_wavelength",
+        "inputs": {
+          "wavelength": {"value": 250.0, "unit": "nm"}
+        },
+        "expected_value": 7.9457834832069e-19,
+        "rtol": 1e-6
+      },
+      "equivalent_variant": "fn photon_energy_frequency(lam: um) -> eV {\n    let h_planck = 6.62607015e-34 J*s;\n    let c_light = 2.99792458e8 m/s;\n    let freq = c_light / lam;\n    h_planck * freq\n}",
+      "equivalent_runtime_call": {
+        "entry": "photon_energy_frequency",
+        "inputs": {
+          "lam": {"value": 0.25, "unit": "um"}
+        },
+        "expected_value": 7.9457834832069e-19,
+        "rtol": 1e-6
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Wavelength (nm -> J) and frequency-intermediated (um -> eV) forms yield identical SI energy and dimension."
+    },
+    {
+      "id": "chemistry.quantum_computational_chem.slater_mo_orthogonality_violation",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["hilbert_space_operators"],
+      "formalism": "operator_hilbert",
+      "premises": [
+        "Canonical Hartree-Fock equations F |phi_i> = eps_i |phi_i> require orthonormal molecular orbitals <phi_i | phi_j> = delta_ij.",
+        "Proposed two-orbital basis has non-zero overlap <phi_1 | phi_2> = 0.35 while dropping the overlap matrix S in F C = C eps.",
+        "Omitting S for non-orthogonal orbitals breaks Hermiticity/orthonormality of the eigenvalue problem."
+      ],
+      "argument_or_model": "// Frontier specification: canonical Hartree-Fock orbital orthonormality\n// Given spatial orbitals phi_1, phi_2 in L^2(R^3) with <phi_1|phi_2> = 0.35 != 0:\n// Claim: F |phi_i> = eps_i |phi_i> without generalized overlap matrix S = (<phi_i|phi_j>).",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "symmetry_or_operator_violation",
+      "non_vacuity_note": "Using Löwdin symmetric orthogonalization S^(-1/2) restores <phi'_i|phi'_j> = delta_ij and validates F' C' = C' eps."
+    },
+    {
+      "id": "chemistry.quantum_computational_chem.born_oppenheimer_conical_intersection",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier2_deep",
+      "status": "frontier",
+      "requires": ["hilbert_space_operators", "symbolic_calculus_pde"],
+      "formalism": "pde_continuum",
+      "premises": [
+        "Single-surface Born-Oppenheimer nuclear dynamics neglects non-adiabatic derivative couplings d_12(R) = <psi_1 | grad_R psi_2>.",
+        "By Hellmann-Feynman, ||d_12(R)|| scales inversely with the electronic gap |E_2(R) - E_1(R)|.",
+        "At a conical intersection E_2(R*) = E_1(R*), d_12 diverges and single-surface adiabaticity breaks down."
+      ],
+      "argument_or_model": "// Frontier specification: Born-Oppenheimer breakdown at conical intersection\n// Electronic Hamiltonian H_el(R) has degenerate eigenvalues E_1(R*) = E_2(R*).\n// Adiabatic single-surface nuclear PDE -(hbar^2/(2M)) laplacian_R chi + E_1(R) chi = E chi ignores singular d_12(R).",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "Away from the seam where |E_2(R) - E_1(R)| >> hbar * omega_vib, non-adiabatic coupling is negligible."
+    }
+  ]
+}

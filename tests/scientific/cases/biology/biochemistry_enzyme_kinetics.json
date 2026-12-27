@@ -1,0 +1,105 @@
+{
+  "domain": "biology",
+  "subdomain": "biochemistry_enzyme_kinetics",
+  "cases": [
+    {
+      "id": "biology.biochemistry_enzyme_kinetics.michaelis_menten_saturation_bound",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Michaelis-Menten rate law v = V_max * S / (K_m + S) with V_max = k_cat * E_tot",
+        "For any positive substrate concentration S = K_m * exp(u) > 0, reaction velocity satisfies 0 < v < V_max"
+      ],
+      "argument_or_model": "// Symbolic proof of Michaelis-Menten positivity and V_max saturation ceiling.\nfield MichaelisMenten {\n    k_cat: 1/s;\n    E_tot: mol/m^3;\n    V_max: mol/(m^3*s);\n    K_m: mol/m^3;\n    u: 1;\n    S: mol/m^3;\n    v: mol/(m^3*s);\n    regime: v > 0;\n    regime: v < V_max;\n}\nsystem SaturationBound : MichaelisMenten {\n    params:\n        k_cat = 50 s^-1,\n        E_tot = 1 umol/L,\n        V_max = k_cat * E_tot,\n        K_m = 2 mmol/L,\n        u: 1,\n        S: mol/m^3,\n        v: mol/(m^3*s);\n    eq: S = K_m * exp(u);\n    eq: v = V_max * S / (K_m + S);\n}",
+      "non_vacuity_perturbation": "// Dropping the + S saturation term (unsaturating first-order approximation v = V_max * S / K_m) violates v < V_max whenever S >= K_m.\nfield MichaelisMenten {\n    k_cat: 1/s;\n    E_tot: mol/m^3;\n    V_max: mol/(m^3*s);\n    K_m: mol/m^3;\n    u: 1;\n    S: mol/m^3;\n    v: mol/(m^3*s);\n    regime: v > 0;\n    regime: v < V_max;\n}\nsystem SaturationBound : MichaelisMenten {\n    params:\n        k_cat = 50 s^-1,\n        E_tot = 1 umol/L,\n        V_max = k_cat * E_tot,\n        K_m = 2 mmol/L,\n        u: 1,\n        S: mol/m^3,\n        v: mol/(m^3*s);\n    eq: S = K_m * exp(u);\n    eq: v = V_max * S / K_m;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Dropping the +S enzyme-saturation denominator (v = V_max * S / K_m) violates v < V_max for all S >= K_m, flipping ACCEPT to REJECT."
+    },
+    {
+      "id": "biology.biochemistry_enzyme_kinetics.qssa_high_enzyme_idealization_violation",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Briggs-Haldane / Michaelis-Menten quasi-steady-state assumption (QSSA) requires excess substrate: E_tot < 0.01 * S",
+        "Assay with E_tot = 0.5 mmol/L and S = 2 mmol/L (E_tot / S = 0.25) violates substrate-excess QSSA"
+      ],
+      "argument_or_model": "// QSSA enzyme-kinetics idealization violated by excess enzyme concentration.\nfield QSSAEnzyme {\n    k_cat: 1/s;\n    E_tot: mol/m^3;\n    K_m: mol/m^3;\n    S: mol/m^3;\n    v: mol/(m^3*s);\n    regime: E_tot > 0;\n    regime: S > 0;\n    regime: K_m > 0;\n    assume: E_tot < 0.01 * S;\n}\nsystem HighEnzymeAssay : QSSAEnzyme {\n    params:\n        k_cat = 40 s^-1,\n        E_tot = 0.5 mmol/L,\n        K_m = 1 mmol/L,\n        S = 2 mmol/L,\n        v = k_cat * E_tot * S / (K_m + S);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "idealization_violation",
+      "non_vacuity_note": "All concentrations and rate dimensions are valid, but E_tot = 0.5 mmol/L breaches the QSSA substrate-excess condition E_tot < 0.01 * S."
+    },
+    {
+      "id": "biology.biochemistry_enzyme_kinetics.catalytic_efficiency_diffusion_limit_violation",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "static",
+      "premises": [
+        "Aqueous catalytic efficiency k_cat / K_m is bounded above by the Smoluchowski diffusion encounter limit (~1e9 M^-1 s^-1 = 1e6 m^3/(mol*s))",
+        "Claiming k_cat = 5e5 s^-1 with K_m = 0.1 umol/L yields k_eff = 5e9 m^3/(mol*s), exceeding the diffusion limit"
+      ],
+      "argument_or_model": "// Enzyme catalytic efficiency exceeding the aqueous Smoluchowski diffusion ceiling.\nfield CatalyticEfficiency {\n    k_cat: 1/s;\n    K_m: mol/m^3;\n    k_eff: m^3/(mol*s);\n    regime: k_cat > 0;\n    regime: K_m > 0;\n    regime: k_eff <= 1e6 m^3/(mol*s);\n}\nsystem SuperDiffusiveEnzyme : CatalyticEfficiency {\n    params:\n        k_cat = 5e5 s^-1,\n        K_m = 0.1 umol/L,\n        k_eff = k_cat / K_m;\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "regime_violation",
+      "non_vacuity_note": "Units of k_eff = k_cat / K_m match m^3/(mol*s), so rejection isolates the physical Smoluchowski diffusion-limit violation."
+    },
+    {
+      "id": "biology.biochemistry_enzyme_kinetics.super_vmax_rate_law_unsound",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier1_core",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "certify",
+      "premises": [
+        "Corrupted rate law v = V_max * (K_m + S) / (K_m + 0.5 * S) has identical reaction-rate units mol/(m^3*s) and no singularities for S > 0",
+        "Yet it produces v > V_max for every S > 0, contradicting the Michaelis-Menten saturation ceiling v <= V_max"
+      ],
+      "argument_or_model": "// Dimensionally valid adversarial rate law that violates the V_max ceiling.\nfield EnzymeCeiling {\n    V_max: mol/(m^3*s);\n    K_m: mol/m^3;\n    u: 1;\n    S: mol/m^3;\n    v: mol/(m^3*s);\n    regime: v <= V_max;\n}\nsystem BrokenSaturation : EnzymeCeiling {\n    params:\n        V_max = 0.05 mol/(m^3*s),\n        K_m = 2 mmol/L,\n        u: 1,\n        S: mol/m^3,\n        v: mol/(m^3*s);\n    eq: S = K_m * exp(u);\n    eq: v = V_max * (K_m + S) / (K_m + 0.5 * S);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "unsound_inference",
+      "non_vacuity_note": "Syntactically and dimensionally valid (mol/(m^3*s)) with positive denominator everywhere, yet symbolically refuted because v strictly exceeds V_max for all S > 0."
+    },
+    {
+      "id": "biology.biochemistry_enzyme_kinetics.lineweaver_burk_algebraic_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Direct Michaelis-Menten velocity v = k_cat * E_tot * S / (K_m + S) in mmol/L and umol/L",
+        "Lineweaver-Burk double-reciprocal rearrangement v = 1 / (1 / (k_eff * E_tot * S) + 1 / V_max) in SI mol/m^3"
+      ],
+      "argument_or_model": "// Direct Michaelis-Menten velocity using mmol/L and umol/L units.\nfn mm_velocity(k_cat: 1/s) -> mol/(m^3*s) {\n    let E_tot = 1 umol/L;\n    let K_m = 2 mmol/L;\n    let S = 6 mmol/L;\n    let V_max = k_cat * E_tot;\n    V_max * S / (K_m + S)\n}",
+      "equivalent_variant": "// Equivalent Lineweaver-Burk reciprocal form via catalytic efficiency in SI mol/m^3.\nfn mm_velocity(k_cat: 1/s) -> mol/(m^3*s) {\n    let E_tot = 0.001 mol/m^3;\n    let K_m = 2 mol/m^3;\n    let S = 6 mol/m^3;\n    let V_max = k_cat * E_tot;\n    let k_eff = k_cat / K_m;\n    let inv_v = 1 / (k_eff * E_tot * S) + 1 / V_max;\n    1 / inv_v\n}",
+      "runtime_call": {
+        "entry": "mm_velocity",
+        "inputs": {"k_cat": {"value": 50.0, "unit": "1/s"}},
+        "expected_value": 0.0375,
+        "rtol": 1e-6
+      },
+      "equivalent_runtime_call": {
+        "entry": "mm_velocity",
+        "inputs": {"k_cat": {"value": 3000.0, "unit": "1/min"}},
+        "expected_value": 0.0375,
+        "rtol": 1e-6
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Direct hyperbolic and Lineweaver-Burk reciprocal forms across mmol/L vs mol/m^3 must produce identical velocity 0.0375 mol/(m^3*s) and reaction-rate dimension."
+    }
+  ]
+}

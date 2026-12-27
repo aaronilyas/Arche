@@ -1,0 +1,123 @@
+{
+  "domain": "biology",
+  "subdomain": "systems_metabolic_flux",
+  "cases": [
+    {
+      "id": "biology.systems_metabolic_flux.glycolysis_branch_molar_conservation",
+      "axis": "VALID_CORE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "reaction_graph",
+      "check_mode": "static",
+      "premises": [
+        "Steady-state stoichiometric mass balance at the Glucose-6-Phosphate (G6P) metabolic branch point: v_HK = v_PGI + v_G6PD",
+        "Hexokinase inflow (1.0 umol/s) equals EMP glycolysis (0.75 umol/s) plus pentose phosphate pathway (0.25 umol/s)"
+      ],
+      "argument_or_model": "// Steady-state G6P metabolic branch molar-flow conservation.\ntrait Conserves {\n    v: mol/s;\n}\ndiagram G6PBranch {\n    node hexokinase (out flux: MolarFlow);\n    node g6p_pool : Conserves (in v_hk: MolarFlow, out v_pgi: MolarFlow, out v_g6pd: MolarFlow);\n    node emp_glycolysis (in flux: MolarFlow);\n    node pentose_phosphate (in flux: MolarFlow);\n    wire hexokinase.flux -> g6p_pool.v_hk;\n    wire g6p_pool.v_pgi -> emp_glycolysis.flux;\n    wire g6p_pool.v_g6pd -> pentose_phosphate.flux;\n}",
+      "system_bindings": {
+        "g6p_pool.v_hk": 1.0e-6,
+        "g6p_pool.v_pgi": 7.5e-7,
+        "g6p_pool.v_g6pd": 2.5e-7
+      },
+      "perturbation_bindings": {
+        "g6p_pool.v_hk": 1.0e-6,
+        "g6p_pool.v_pgi": 7.5e-7,
+        "g6p_pool.v_g6pd": 4.0e-7
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Increasing pentose phosphate outflow to 0.40 umol/s creates a 0.15 umol/s mass deficit at g6p_pool and flips ACCEPT to REJECT."
+    },
+    {
+      "id": "biology.systems_metabolic_flux.leaky_pyruvate_hub_unsound",
+      "axis": "ADVERSARIAL_UNSOUND",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "reaction_graph",
+      "check_mode": "static",
+      "premises": [
+        "Pyruvate steady-state hub wired with consistent MolarFlow ports (pyruvate kinase -> PDH + LDH)",
+        "Reported flux vector (v_pyk = 1.6 umol/s, v_pdh = 1.0 umol/s, v_ldh = 0.8 umol/s) fabricates 0.2 umol/s of carbon flux"
+      ],
+      "argument_or_model": "// Dimensionally valid pyruvate branch with non-conserving steady-state flux bindings.\ntrait Conserves {\n    v: mol/s;\n}\ndiagram PyruvateHub {\n    node pyk (out flux: MolarFlow);\n    node pyr_pool : Conserves (in v_pyk: MolarFlow, out v_pdh: MolarFlow, out v_ldh: MolarFlow);\n    node pdh_tca (in flux: MolarFlow);\n    node ldh_ferm (in flux: MolarFlow);\n    wire pyk.flux -> pyr_pool.v_pyk;\n    wire pyr_pool.v_pdh -> pdh_tca.flux;\n    wire pyr_pool.v_ldh -> ldh_ferm.flux;\n}",
+      "system_bindings": {
+        "pyr_pool.v_pyk": 1.6e-6,
+        "pyr_pool.v_pdh": 1.0e-6,
+        "pyr_pool.v_ldh": 8.0e-7
+      },
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "conservation_violation",
+      "non_vacuity_note": "All ports share MolarFlow dimension and valid wiring; rejection specifically catches the 0.2 umol/s stoichiometric steady-state violation."
+    },
+    {
+      "id": "biology.systems_metabolic_flux.specific_uptake_flux_unit_invariance",
+      "axis": "EQUIVALENCE_INVARIANCE",
+      "tier": "tier0_instant",
+      "status": "active",
+      "requires": [],
+      "formalism": "algebraic_ode",
+      "check_mode": "runtime",
+      "premises": [
+        "Specific metabolic uptake flux q_s = mu_growth / Y_xs relates growth rate (1/h) and biomass yield (g/mmol) to mmol/(g*h)",
+        "Evaluating in FBA standard units (1/h, g/mmol) vs SI base units (1/s, kg/mol) must produce identical SI specific flux mol/(kg*s)"
+      ],
+      "argument_or_model": "// Specific substrate uptake flux from growth rate (1/h) and biomass yield (g/mmol).\nfn specific_flux(mu: 1/h, Y_xs: g/mmol) -> mol/(kg*s) {\n    mu / Y_xs\n}",
+      "equivalent_variant": "// Equivalent specific flux from SI growth rate (1/s) and reciprocal yield (mol/kg).\nfn specific_flux_si(rate: 1/s, inv_yield: mol/kg) -> mol/(kg*s) {\n    rate * inv_yield\n}",
+      "runtime_call": {
+        "entry": "specific_flux",
+        "inputs": {
+          "mu": {"value": 0.72, "unit": "1/h"},
+          "Y_xs": {"value": 0.09, "unit": "g/mmol"}
+        },
+        "expected_value": 0.002222222222,
+        "rtol": 1e-6
+      },
+      "equivalent_runtime_call": {
+        "entry": "specific_flux_si",
+        "inputs": {
+          "rate": {"value": 0.0002, "unit": "1/s"},
+          "inv_yield": {"value": 11.1111111111, "unit": "mol/kg"}
+        },
+        "expected_value": 0.002222222222,
+        "rtol": 1e-6
+      },
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Both FBA-unit (1/h, g/mmol) and SI-unit (1/s, mol/kg) formulations compute identical specific flux 2.2222e-3 mol/(kg*s) and dimension."
+    },
+    {
+      "id": "biology.systems_metabolic_flux.fba_biomass_lp_optimal_feasible",
+      "axis": "VALID_CORE",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["lp_flux_balance", "reaction_stoichiometry"],
+      "formalism": "constraint_lp",
+      "premises": [
+        "Flux Balance Analysis (FBA): maximize c^T v subject to S v = 0 and capacity bounds l <= v <= u",
+        "E. coli core aerobic model with glucose uptake <= 10 mmol/(gDW*h), O2 uptake <= 15 mmol/(gDW*h), and non-growth ATP maintenance v_ATPM >= 3.15 mmol/(gDW*h)"
+      ],
+      "argument_or_model": "problem FBA_AerobicGrowth {\n  maximize: v_biomass;\n  subject_to:\n    S * v == 0;\n    0 <= v_glc_up <= 10 mmol/(g*h);\n    0 <= v_o2_up <= 15 mmol/(g*h);\n    v_atpm >= 3.15 mmol/(g*h);\n  certify: optimal(v_biomass) > 0;\n}",
+      "expected_verdict": "ACCEPT",
+      "expected_diagnostic": null,
+      "non_vacuity_note": "Requires an LP flux-balance solver with stoichiometric matrix constraints to certify nonzero optimal biomass flux; lowering glucose uptake below ATPM demand flips feasibility."
+    },
+    {
+      "id": "biology.systems_metabolic_flux.fba_thermodynamic_futile_loop_infeasible",
+      "axis": "BOUNDARY_REGIME",
+      "tier": "tier1_core",
+      "status": "frontier",
+      "requires": ["lp_flux_balance", "reaction_stoichiometry"],
+      "formalism": "constraint_lp",
+      "premises": [
+        "Loopless FBA enforces thermodynamic Kirchhoff loop law: no internal closed cycle may sustain nonzero steady-state flux without external free-energy input",
+        "Anaerobic model requires v_ATPM >= 30 mmol/(gDW*h) under glucose uptake <= 10 mmol/(gDW*h) (max 2 ATP/Glc = 20 mmol/(gDW*h)) while forbidding ATP-generating futile loops"
+      ],
+      "argument_or_model": "problem FBA_AnaerobicATPM_Infeasible {\n  maximize: v_biomass;\n  subject_to:\n    S * v == 0;\n    loopless(v_internal);\n    0 <= v_glc_up <= 10 mmol/(g*h);\n    v_o2_up == 0 mmol/(g*h);\n    v_atpm >= 30 mmol/(g*h);\n  certify: feasible(v);\n}",
+      "expected_verdict": "REJECT",
+      "expected_diagnostic": "flux_infeasibility",
+      "non_vacuity_note": "Removing the loopless thermodynamic constraint or relaxing v_atpm below 20 mmol/(gDW*h) restores feasibility, proving infeasibility stems from stoichiometric/thermodynamic flux bounds."
+    }
+  ]
+}
