@@ -3,7 +3,7 @@
 **Arche** is a typed scientific programming language, sub-millisecond Rust dimensional/regime verifier, multi-oracle certifier, differentiable physics simulator, and error-gated RL environment.
 
 It is built for two tightly coupled workflows:
-1. **Verifiable scientific modeling & execution** — write modular `.arc` code with SI units, vectors/matrices, validity regimes (`regime:`), idealization guards (`assume:`), conserving hypergraph diagrams (`diagram`), and pure functions (`fn`), checked and executed in pure Rust (`#![forbid(unsafe_code)]`).
+1. **Verifiable scientific modeling & execution** — write modular `.arc` code with SI units, vectors/matrices, validity regimes (`regime:`), idealization guards (`assume:`), conserving hypergraph diagrams (`diagram`), molecular covalent graphs (`molecule`), reaction networks (`network`), and pure functions (`fn`), checked and executed in pure Rust (`#![forbid(unsafe_code)]`).
 2. **Training local neural networks & LLMs via physical consequences** — convert every unit mismatch, regime violation, broken idealization, or unstable rollout into a quantitative error magnitude, tiered RL reward, byte-exact token credit assignment mask, or differentiable PyTorch physics loss.
 
 ---
@@ -16,10 +16,11 @@ It is built for two tightly coupled workflows:
   ├─► arche-core (Rust, GIL-released, sub-ms)
   │     ├─ Lexer, parser, module resolver (`import`), tensor + SI typechecker
   │     ├─ Static validity-envelope (`regime:` / `assume:`) & diagram hypergraph checker
+  │     ├─ Exact rational (`i128`) stoichiometry, Lewis graph valence & Wegscheider cycle checker
   │     └─ Pure-Rust typed evaluator (`arche.run`)
   │
   ├─► Parallel Oracles (Python worker pool)
-  │     ├─ SymPy symbolic prover (undecided regime obligations)
+  │     ├─ SymPy symbolic prover (undecided regimes & zero-tolerance symbolic detailed balance)
   │     ├─ Conservation oracle (`Conserves` node inflow/outflow balances)
   │     └─ SciPy numerical consistency oracle (algebraic / static-regime contradictions)
   │
@@ -41,7 +42,8 @@ python -m venv .venv
 .venv/bin/pip install -e ".[dev,ml]"   # numpy/scipy are core deps (verify/certify/sim); `ml` adds torch for DifferentiableSystem, ErrorGatedTrainer & `arche bench`
 .venv/bin/maturin develop              # compiles arche._native and installs the `arche` CLI
 
-cargo test && .venv/bin/pytest         # verify Rust kernel (40 tests) + Python suite (47 tests)
+cargo test && .venv/bin/pytest         # verify Rust kernel (45 tests) + Python suite (130 tests; 83 active / 12 frontier scientific cases)
+.venv/bin/pytest tests/scientific/ --tier tier0_instant  # fast <1s static/runtime scientific gate
 .venv/bin/arche bench --steps 56       # run 4-domain next-state benchmark (diffusion, thermodynamics, circuits, mechanics)
 ```
 
@@ -87,9 +89,9 @@ def arche_reward_fn(
 | :--- | :--- | :--- |
 | Syntax (`E0001`) | `[-1.00, -0.60)` | Parse error count & severity |
 | Units / Names / Diagram (`E0002`, `E0005`, `E0007`…) | `[-0.60, -0.20)` | SI dimensional L1 distance `sum(\|e_exp - e_found\|)` |
-| Hard Regime / Soft Idealization (`E0004`, `E0011`) | `[-0.20, +0.25)` | Normalized SI margin `\|lhs - rhs\| / max(\|rhs\|, 1e-12)` |
+| Hard Regime / Detailed Balance / Idealization (`E0004`, `E0011`, `E0016`) | `[-0.20, +0.25)` | Normalized SI margin or cycle log-ratio `\|ln(LHS/RHS)\|` |
 | Symbolic / Consistency Oracle (`E0006`) | `[+0.25, +0.65)` | Proof refutation / numerical residual |
-| Uncertified Conservation Balance | `[+0.65, +0.90)` | Net inflow/outflow imbalance |
+| Conservation / Stoichiometry (`E0015`) | `[+0.65, +0.90)` | Net inflow/outflow, element/charge, or valence imbalance |
 | Fully Verified & Certified | `+1.00` | `total_error == 0.0` |
 
 Invalid programs are rejected in Rust before reaching any Python oracle worker.
@@ -219,16 +221,23 @@ for epoch in range(10):
 
 ## `.arc` Language & Pure-Rust Runtime
 
-An `.arc` file supports module `import`s, composable `trait`s, `field` validity envelopes (`regime:` hard laws vs. `assume:` soft idealizations), `system` equations, conserving `diagram` hypergraphs, typed vectors/matrices (`vec2`/`vec3`/`mat2`/`mat3`), and pure executable functions (`fn`, `let`/`let mut`, `if`/`else`, `for i in a..b`):
+An `.arc` file supports module `import`s, composable `trait`s, `field` validity envelopes (`regime:` hard laws vs. `assume:` soft idealizations), `system` equations, conserving `diagram` hypergraphs, covalent `molecule` graphs (IUPAC `Z=1..118` main-group Lewis/octet validation with conservative `UNKNOWN` for `d`/`f`-block atoms), chemical `network`s (exact rational elemental/charge balance, `ReactionNetworkIR` stoichiometry matrix $S$ & cycle basis $\ker(S_{\text{int}})$, and Wegscheider detailed balance), typed vectors/matrices (`vec2`/`vec3`/`mat2`/`mat3`), and pure executable functions (`fn`, `let`/`let mut`, `if`/`else`, `for i in a..b`):
 
 ```arc
 import core::traits;
+import chemistry::stoichiometry;
 
 field DampedMechanics : HasMass {
     x: m; v: m/s; k_spring: N/m; c_damp: N*s/m; speed: m/s; c_light: m/s;
     regime: m > 0;                      // hard physical law
     regime: k_spring > 0 && c_damp >= 0;
     assume: speed < 0.01 * c_light;     // soft non-relativistic idealization
+}
+
+network MethaneCombustion {
+    species CH4: Methane, O2: Dioxygen, CO2: CarbonDioxide, H2O: Water;
+    rxn burn: CH4 + 2 O2 -> CO2 + 2 H2O;
+    require: element_balance, charge_balance;
 }
 
 fn kinetic_energy(m: kg, v: vec3<m/s>) -> J {
@@ -267,9 +276,11 @@ arche bench --steps 56 --seed 0 [--domains ...] [--json]      # 4-domain next-st
 | [stdlib/physics/thermodynamics.arc](stdlib/physics/thermodynamics.arc) | `NewtonCooling`, ideal-gas low-pressure guard, entropy production |
 | [stdlib/physics/fluids.arc](stdlib/physics/fluids.arc) | `LaminarPipeFlow`, `Re < 2300` & `Ma < 0.3` guards, `reynolds_number` |
 | [stdlib/engineering/circuits.arc](stdlib/engineering/circuits.arc) | `RCDischarge`, Kirchhoff conserving `RCBranch` diagram, `rc_step` |
+| [stdlib/chemistry/stoichiometry.arc](stdlib/chemistry/stoichiometry.arc) | `HasConcentration`, `HasRateConstants`, `HasMolarMass`, and validated covalent molecules (`Water`, `CarbonDioxide`, `Dioxygen`, `Dihydrogen`, `Methane`, `Proton`, `Hydroxide`, `Ammonia`) |
 
 ## Repository Layout
 
-- `crates/arche-core/` — Pure Rust (`#![forbid(unsafe_code)]`, `thiserror`, zero Python deps): parser, resolver, SI/tensor typechecker, regime/diagram checker, runtime.
+- `crates/arche-core/` — Pure Rust (`#![forbid(unsafe_code)]`, `thiserror`, zero Python deps): parser, resolver, SI/tensor typechecker, regime/diagram checker, exact rational stoichiometry/valence/Wegscheider checker, runtime.
 - `crates/arche-py/` — Thin PyO3 + Maturin bridge (`arche._native`: `verify`, `verify_batch`, `run`).
 - `python/arche/` — `scoring.py`, `certification.py`, `oracles/`, `sim/`, `env/`, `trainer/`, `cli.py`.
+- `tests/scientific/` — 19-subdomain scientific verification suite (95 cases: 83 `active`, 12 `frontier`) across `tier0_instant`, `tier1_core`, and `tier2_deep`.
