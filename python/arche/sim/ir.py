@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+import threading
 from typing import Any
 
 from arche._native import verify
@@ -71,6 +72,9 @@ class CompiledSystem:
     # Everything that may be given.
     names: frozenset[str]
     _schedules: dict[Any, Schedule] = field(default_factory=dict, repr=False, compare=False)
+    _schedules_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
 
     @property
     def states(self) -> tuple[str, ...]:
@@ -92,9 +96,15 @@ class CompiledSystem:
             defined = {e.defines for e in self.equations}
             given = {*self.dynamic, *(n for n in self.bindings if n not in defined)}
         key = (frozenset(given), tuple(n for n in optional if n not in set(given)))
-        if key not in self._schedules:
-            self._schedules[key] = build_schedule(self.equations, self.terms, self.closure, *key)
-        return self._schedules[key]
+        schedule = self._schedules.get(key)
+        if schedule is not None:
+            return schedule
+        with self._schedules_lock:
+            schedule = self._schedules.get(key)
+            if schedule is None:
+                schedule = build_schedule(self.equations, self.terms, self.closure, *key)
+                self._schedules[key] = schedule
+            return schedule
 
 
 def compile_system(

@@ -29,7 +29,7 @@ fn verify(
     search_paths: Option<Vec<PathBuf>>,
 ) -> PyResult<Bound<'_, PyAny>> {
     let roots = search_roots(py, search_paths)?;
-    let report = py.allow_threads(|| report_json(&source, &roots));
+    let report = py.detach(|| report_json(&source, &roots));
     JsonLoader::new(py)?.load(report)
 }
 
@@ -46,7 +46,7 @@ fn verify_batch(
 ) -> PyResult<Bound<'_, PyAny>> {
     let roots = search_roots(py, search_paths)?;
     // Join serialized reports while the GIL is released so Python parses the batch in one call.
-    let batch: serde_json::Result<String> = py.allow_threads(|| {
+    let batch: serde_json::Result<String> = py.detach(|| {
         let reports = parallel::map_ordered(&sources, |s| report_json(s, &roots));
         let mut joined = String::from("[");
         for (index, report) in reports.into_iter().enumerate() {
@@ -82,7 +82,7 @@ fn run<'py>(
         Some(inputs) => dump_inputs(py, inputs)?,
         None => Ok("{}".to_owned()),
     };
-    let outcome = py.allow_threads(|| {
+    let outcome = py.detach(|| {
         let outcome = match serialized {
             Ok(inputs) => match arche_core::parse_inputs(&inputs) {
                 Ok(inputs) => arche_core::run_function(&source, &entry, &inputs, &roots),
@@ -149,7 +149,7 @@ impl<'py> JsonLoader<'py> {
     }
 }
 
-#[pymodule]
+#[pymodule(gil_used = false)]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(verify, m)?)?;

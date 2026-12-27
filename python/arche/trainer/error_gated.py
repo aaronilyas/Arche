@@ -7,11 +7,11 @@ import inspect
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import torch
-import torch.nn.functional as F
-from torch import Tensor, nn
+if TYPE_CHECKING:
+    import torch
+    from torch import Tensor, nn
 
 from arche._native import verify
 from arche.env.state_env import NextStateEnv
@@ -21,8 +21,8 @@ from arche.trainer.replay import ReplayBuffer, Transition
 
 __all__ = ["UpdateRecord", "ErrorGatedTrainer"]
 
-StateEncoder = Callable[[Mapping[str, float], Mapping[str, float], float], Tensor]
-PredictionDecoder = Callable[[Tensor, Mapping[str, float], tuple[str, ...]], Mapping[str, Tensor]]
+StateEncoder = Callable[[Mapping[str, float], Mapping[str, float], float], Any]
+PredictionDecoder = Callable[[Any, Mapping[str, float], tuple[str, ...]], Mapping[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,7 @@ class ErrorGatedTrainer:
         state_encoder: StateEncoder | None = None,
         prediction_decoder: PredictionDecoder | None = None,
     ) -> None:
+        _require_torch()
         if not (math.isfinite(threshold) and threshold >= 0.0):
             raise ValueError(f"threshold must be finite and non-negative, got {threshold}")
         if not (math.isfinite(max_grad_norm) and max_grad_norm > 0.0):
@@ -169,7 +170,7 @@ class ErrorGatedTrainer:
             return UpdateRecord(self._step, signal.total_error, False, 0.0, 0.0, 0.0, consequences)
 
         flat_logits, flat_targets = _flatten_token_tensors(logits, target_ids, len(token_offsets))
-        per_token_ce = F.cross_entropy(flat_logits, flat_targets, reduction="none")
+        per_token_ce = _require_torch().nn.functional.cross_entropy(flat_logits, flat_targets, reduction="none")
         span_weights = project_spans_to_tokens(signal.span_penalties, token_offsets, source=source)
         token_weights = _build_token_weights(span_weights, baseline_loss_weight, flat_logits.dtype, flat_logits.device)
 
@@ -207,14 +208,20 @@ class ErrorGatedTrainer:
             env.differentiable_loss(item.state, self._predict(env, item.state, item.controls, item.dt), controls=item.controls, dt=item.dt)
             for item in samples
         ]
-        return (1.0 - self.replay_ratio) * current_loss + self.replay_ratio * torch.stack(replay_losses).mean()
+        return (1.0 - self.replay_ratio) * current_loss + self.replay_ratio * _require_torch().stack(replay_losses).mean()
 
     def _apply_gradient_step(self, loss: Tensor) -> float:
+        torch = _require_torch()
         self.optimizer.zero_grad()
         loss.backward()
         grad_norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.max_grad_norm)
         self.optimizer.step()
-        return float(grad_norm.item()) if isinstance(grad_norm, Tensor) else float(grad_norm)
+        return float(grad_norm.item()) if isinstance(grad_norm, torch.Tensor) else float(grad_norm)
+
+
+def _require_torch() -> Any:
+    import torch
+    return torch
 
 
 def _smooth_update_scale(error_magnitude: float) -> float:
@@ -224,7 +231,7 @@ def _smooth_update_scale(error_magnitude: float) -> float:
 
 
 def _forward_accepts_triplet(model: nn.Module) -> bool:
-    if isinstance(model, nn.Sequential):
+    if isinstance(model, _require_torch().nn.Sequential):
         return False
     try:
         sig = inspect.signature(model.forward)
@@ -235,12 +242,9 @@ def _forward_accepts_triplet(model: nn.Module) -> bool:
 
 
 def _default_encode(
-    state: Mapping[str, float],
-    controls: Mapping[str, float],
-    dt: float,
-    state_keys: tuple[str, ...],
-    model: nn.Module,
+    state: Mapping[str, float], controls: Mapping[str, float], dt: float, state_keys: tuple[str, ...], model: nn.Module
 ) -> Tensor:
+    torch = _require_torch()
     first = next(model.parameters(), None)
     dtype = first.dtype if first is not None else torch.float32
     device = first.device if first is not None else torch.device("cpu")
@@ -267,6 +271,7 @@ def _flatten_token_tensors(logits: Tensor, target_ids: Tensor, expected_len: int
 def _build_token_weights(
     span_weights: Sequence[float], baseline: float, dtype: torch.dtype, device: torch.device
 ) -> Tensor:
+    torch = _require_torch()
     n = len(span_weights)
     span_t = torch.as_tensor(span_weights, dtype=dtype, device=device)
     total = float(span_t.sum().item())
