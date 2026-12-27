@@ -1,7 +1,9 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
 //! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (`Diagnostic`s, `OracleObligation`s, `ConservationObligation`s, `DiagramWire`s, `SystemEquations`).
 
-use crate::ast::{Ident, Item, Program, SystemDecl};
+use crate::ast::{Ident, Item, Program, SystemDecl, ReactionNetworkIR};
+use crate::chem_network::check_networks;
+use crate::chem_valence::check_molecules;
 use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unresolved, Field};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{check_diagram, ConservationObligation, DiagramWire};
@@ -34,6 +36,9 @@ pub struct CheckOutcome {
     /// Lowered equations and constraints of each system of a known field, for consistency checking and simulation.
     #[serde(default)]
     pub system_equations: Vec<SystemEquations>,
+    /// Exact stoichiometry IR and cycle basis of every reaction network, in source order.
+    #[serde(default)]
+    pub reaction_networks: Vec<ReactionNetworkIR>,
 }
 
 /// Checks `program`, which must have been parsed from `source`. Imports are up to `resolver`.
@@ -45,8 +50,9 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
     report_duplicates("field", names(field_name), diagnostics);
     report_duplicates("system", names(system_name), diagnostics);
     report_duplicates("diagram", names(diagram_name), diagnostics);
-
     report_duplicates("function", names(function_name), diagnostics);
+    report_duplicates("molecule", names(|i| match i { Item::Molecule(d) => Some(&d.name), _ => None }), diagnostics);
+    report_duplicates("network", names(|i| match i { Item::Network(d) => Some(&d.name), _ => None }), diagnostics);
 
     let functions = resolve_functions(source, program, diagnostics);
     let context = Context {
@@ -72,9 +78,17 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
                     outcome.diagram_wires.extend(wires);
                 }
             }
-            Item::Import(_) | Item::Function(_) | Item::Trait(_) | Item::Field(_) => {}
+            Item::Import(_)
+            | Item::Function(_)
+            | Item::Trait(_)
+            | Item::Field(_)
+            | Item::Molecule(_)
+            | Item::Network(_) => {}
         }
     }
+
+    let molecules = check_molecules(source, program, &mut outcome.diagnostics, &mut outcome.obligations);
+    check_networks(context, program, &molecules, &mut outcome);
 
     // The key determines the whole diagnostic, so equal ones end up adjacent.
     let offsets = |span: Span| (span.start.offset, span.end.offset);

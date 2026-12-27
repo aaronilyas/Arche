@@ -1,6 +1,7 @@
 //! End-to-end static verification of `.arc` source: parse, resolve imports, then check.
 //! Inputs: `&str` source or `&Path`, `&[PathBuf]` search roots; output: `VerificationReport`.
 
+use crate::ast::ReactionNetworkIR;
 use crate::checker::{check, CheckOutcome};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{ConservationObligation, DiagramWire};
@@ -44,6 +45,9 @@ pub struct VerificationReport {
     /// Lowered equations and constraints of every system, for consistency checking and simulation.
     #[serde(default)]
     pub system_equations: Vec<SystemEquations>,
+    /// Exact stoichiometry matrices and internal cycle bases for chemistry reaction networks.
+    #[serde(default)]
+    pub reaction_networks: Vec<ReactionNetworkIR>,
 }
 
 /// Parses and statically checks self-contained `source`; an `import` is an error.
@@ -107,6 +111,12 @@ fn report(resolved: &Resolved) -> VerificationReport {
             *span = map.in_main(*span);
         }
     }
+    for net in &mut outcome.reaction_networks {
+        net.span = map.in_main(net.span);
+        for rxn in &mut net.reactions {
+            rxn.span = map.in_main(rxn.span);
+        }
+    }
     assemble(outcome)
 }
 
@@ -127,5 +137,6 @@ fn assemble(outcome: CheckOutcome) -> VerificationReport {
         conservation: outcome.conservation,
         diagram_wires: outcome.diagram_wires,
         system_equations: outcome.system_equations,
+        reaction_networks: outcome.reaction_networks,
     }
 }

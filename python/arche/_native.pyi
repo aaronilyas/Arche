@@ -46,6 +46,7 @@ class ErrorMetricsDict(TypedDict):
     diagram: CategoryMetricDict
     name: CategoryMetricDict
     expression: CategoryMetricDict
+    stoichiometry: CategoryMetricDict
 
 class QuantityDict(TypedDict):
     value: float
@@ -56,9 +57,11 @@ class RelationDict(TypedDict):
     op: Literal["Lt", "Le", "Gt", "Ge", "Eq", "Ne"]
     rhs: list[str | dict[str, Any]]
 
+ConstraintKind = Literal["Regime", "Assumption", "DetailedBalance", "StoichiometryUnknown"]
+
 class SystemConstraintDict(TypedDict):
     text: str
-    kind: Literal["Regime", "Assumption"]
+    kind: ConstraintKind
     relation: RelationDict
     span: SpanDict
 
@@ -85,6 +88,25 @@ class DiagramWireDict(TypedDict):
     targets: list[str]
     span: SpanDict
 
+class SpeciesIRDict(TypedDict):
+    name: str
+    formula: dict[str, int] | None
+    charge: int | None
+
+class ReactionIRDict(TypedDict):
+    name: str
+    is_exchange: bool
+    reversible: bool
+    span: SpanDict
+
+class ReactionNetworkIRDict(TypedDict):
+    name: str
+    species: list[SpeciesIRDict]
+    reactions: list[ReactionIRDict]
+    stoichiometry_matrix: list[list[list[int]]]
+    internal_cycle_basis: list[list[int]] | None
+    span: SpanDict
+
 class VerificationReportDict(TypedDict):
     status: Literal["Verified", "Conditional", "Rejected"]
     diagnostics: list[DiagnosticDict]
@@ -93,6 +115,7 @@ class VerificationReportDict(TypedDict):
     conservation: list[dict[str, Any]]
     diagram_wires: list[DiagramWireDict]
     system_equations: list[SystemEquationsDict]
+    reaction_networks: list[ReactionNetworkIRDict]
 
 class RuntimeValueDict(TypedDict):
     kind: Literal["Scalar", "Vector", "Matrix", "Bool"]

@@ -49,6 +49,8 @@ pub(crate) enum TokenKind {
     DotDot,
     #[token("->")]
     Arrow,
+    #[token("<->")]
+    BiArrow,
     #[token("+")]
     Plus,
     #[token("-")]
@@ -157,6 +159,7 @@ pub(crate) fn spelling_hint(text: &str) -> Option<&'static str> {
         '÷' | '∕' => "use `/` to divide",
         '−' | '–' | '—' => "use the ASCII `-`",
         '→' => "use `->`",
+        '↔' | '⇌' => "use `<->`",
         '≤' => "use `<=`",
         '≥' => "use `>=`",
         '≠' => "use `!=`",

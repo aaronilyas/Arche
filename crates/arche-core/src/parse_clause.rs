@@ -17,6 +17,10 @@ pub(crate) enum Body {
     System,
     /// `diagram`: only `node name` and `wire name` start a clause.
     Diagram,
+    /// `molecule`: `formula:`, `charge:`, `atom`, and `bond`.
+    Molecule,
+    /// `network`: `species`, `params:`, `eq:`, `rxn`, `exchange`, and `require:`.
+    Network,
 }
 
 impl Parser<'_> {
@@ -44,6 +48,8 @@ impl Parser<'_> {
                 Body::Quantities => self.at_label(),
                 Body::System => self.at_keyword_label(SYSTEM_CLAUSES),
                 Body::Diagram => self.at_diagram_clause(),
+                Body::Molecule => self.at_molecule_clause(),
+                Body::Network => self.at_network_clause(),
             };
         let result = self.unexpected(expected);
         if evident {
@@ -79,6 +85,10 @@ impl Parser<'_> {
     }
 
     pub fn equation(&mut self) -> Parsed<Equation> {
+        self.equation_in(Body::System)
+    }
+
+    pub fn equation_in(&mut self, body: Body) -> Parsed<Equation> {
         let lhs = self.arithmetic()?;
         if self.at(TokenKind::EqEq) {
             let message = "expected `=`, found `==`; equations use a single `=`";
@@ -86,30 +96,34 @@ impl Parser<'_> {
         }
         self.expect(TokenKind::Assign, "`=` in equation")?;
         let rhs = self.arithmetic()?;
-        self.end_clause(Body::System, "`;` after equation")?;
+        self.end_clause(body, "`;` after equation")?;
         let span = lhs.span.to(rhs.span);
         Ok(Equation { lhs, rhs, span })
     }
 
     /// Parses `param (',' param)* ','? ';'`, keeping the good parameters when some are faulty.
     pub fn params(&mut self, params: &mut Vec<Param>) -> Parsed<()> {
+        self.params_in(params, Body::System)
+    }
+
+    pub fn params_in(&mut self, params: &mut Vec<Param>, body: Body) -> Parsed<()> {
         loop {
             let param = self.param();
             match param.and_then(|param| self.end_param().map(|()| param)) {
                 Ok(param) => params.push(param),
-                Err(Reported) => self.skip_param()?,
+                Err(Reported) => self.skip_param(body)?,
             }
             if self.eat(TokenKind::Comma) {
                 if self.at(TokenKind::Semi) || self.at(TokenKind::RBrace) {
                     break;
                 }
-            } else if self.at_param(0) && !self.at_keyword_label(SYSTEM_CLAUSES) {
+            } else if self.at_param(0) && !self.at_body_clause(body) {
                 let _: Parsed<()> = self.unexpected("`,` between parameters");
             } else {
                 break;
             }
         }
-        self.end_clause(Body::System, "`,` or `;` after parameter")
+        self.end_clause(body, "`,` or `;` after parameter")
     }
 
     /// Checks that nothing but a separator, a missing separator or the end of the clause follows.
@@ -151,13 +165,23 @@ impl Parser<'_> {
             )
     }
 
+    fn at_body_clause(&self, body: Body) -> bool {
+        match body {
+            Body::System => self.at_keyword_label(SYSTEM_CLAUSES),
+            Body::Network => self.at_network_clause(),
+            Body::Molecule => self.at_molecule_clause(),
+            Body::Diagram => self.at_diagram_clause(),
+            Body::Quantities => self.at_label(),
+        }
+    }
+
     /// After a faulty parameter, skips to the `,` before the next one; fails if the clause ends first.
-    fn skip_param(&mut self) -> Parsed<()> {
+    fn skip_param(&mut self, body: Body) -> Parsed<()> {
         self.skip_until(|p| {
             p.at(TokenKind::Semi)
                 || p.at(TokenKind::LBrace)
                 || p.at_body_end()
-                || p.at_keyword_label(SYSTEM_CLAUSES)
+                || p.at_body_clause(body)
                 || (p.at(TokenKind::Comma) && p.at_param(1))
         });
         match self.at(TokenKind::Comma) {

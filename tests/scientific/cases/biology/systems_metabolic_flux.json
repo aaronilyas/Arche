@@ -92,7 +92,7 @@
       "axis": "VALID_CORE",
       "tier": "tier1_core",
       "status": "frontier",
-      "requires": ["lp_flux_balance", "reaction_stoichiometry"],
+      "requires": ["lp_flux_balance"],
       "formalism": "constraint_lp",
       "premises": [
         "Flux Balance Analysis (FBA): maximize c^T v subject to S v = 0 and capacity bounds l <= v <= u",
@@ -108,7 +108,7 @@
       "axis": "BOUNDARY_REGIME",
       "tier": "tier1_core",
       "status": "frontier",
-      "requires": ["lp_flux_balance", "reaction_stoichiometry"],
+      "requires": ["lp_flux_balance"],
       "formalism": "constraint_lp",
       "premises": [
         "Loopless FBA enforces thermodynamic Kirchhoff loop law: no internal closed cycle may sustain nonzero steady-state flux without external free-energy input",

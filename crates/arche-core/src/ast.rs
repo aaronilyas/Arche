@@ -1,6 +1,11 @@
 //! Flat, enum-driven syntax tree for `.arc` source; every node carries its `Span`.
 //! Inputs: constructed by `parser::parse`; outputs: `Program` and its serializable node types.
 
+pub use crate::ast_chem::{
+    AtomDecl, BondDecl, FormulaSpec, MoleculeDecl, NetworkDecl, NetworkReqKind,
+    NetworkRequirement, RateSpec, ReactionDecl, ReactionIR, ReactionNetworkIR, SpeciesDecl,
+    SpeciesDef, SpeciesIR, StoichTerm,
+};
 pub use crate::ast_lang::{
     Block, Branches, FnDecl, FnParam, ImportDecl, Stmt, StmtKind, TypeExpr, TypeKind,
 };
@@ -21,6 +26,8 @@ pub enum Item {
     Field(FieldDecl),
     System(SystemDecl),
     Diagram(DiagramDecl),
+    Molecule(MoleculeDecl),
+    Network(NetworkDecl),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,12 +144,15 @@ pub struct Equation {
     pub span: Span,
 }
 
-/// Distinguishes hard physical regime laws (`regime:`) from explicit modeling idealizations (`assume:`).
+/// Distinguishes hard physical regime laws (`regime:`), modeling idealizations (`assume:`),
+/// Wegscheider detailed-balance obligations, and undecided stoichiometry/valence rules.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConstraintKind {
     #[default]
     Regime,
     Assumption,
+    DetailedBalance,
+    StoichiometryUnknown,
 }
 
 /// A single comparison; `span` covers exactly `lhs op rhs`. A condition that is no comparison, such as

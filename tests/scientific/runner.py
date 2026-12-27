@@ -33,7 +33,14 @@ class ExecutionResult:
 def _classify_static_code(code: str) -> str | None:
     if code in _UNIT_TYPE_CODES:
         return "unit_mismatch"
-    return {"E0004": "regime_violation", "E0011": "idealization_violation", "E0009": "domain_singularity", "E0014": "domain_singularity"}.get(code)
+    return {
+        "E0004": "regime_violation",
+        "E0011": "idealization_violation",
+        "E0009": "domain_singularity",
+        "E0014": "domain_singularity",
+        "E0015": "stoichiometry_violation",
+        "E0016": "unsound_inference",
+    }.get(code)
 
 
 def _format_diags(diagnostics: list[dict[str, Any]]) -> str:
@@ -100,7 +107,7 @@ def _run_certify(source: str, bindings: dict[str, float] | None, *, timeout: flo
         elif c.message.startswith(("undecided:", "crashed:")):
             cats.add("undecided")
         elif c.message.startswith("refuted:"):
-            if "fails for" in c.message:
+            if "fails for" in c.message or ob.get("kind") == "DetailedBalance":
                 cats.add("unsound_inference")
             else:
                 cats.add("idealization_violation" if ob.get("kind") == "Assumption" else "regime_violation")

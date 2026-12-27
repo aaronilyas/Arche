@@ -30,6 +30,22 @@ class Certification:
     consistency_certificates: tuple[Certificate, ...] = ()
 
 
+def _prepare_obligations(
+    obligations: Sequence[Mapping[str, Any]],
+) -> tuple[list[Certificate | None], list[tuple[int, Mapping[str, Any]]]]:
+    """Short-circuits `StoichiometryUnknown` obligations conservatively and queues the rest for SymPy."""
+    results: list[Certificate | None] = []
+    deferred: list[tuple[int, Mapping[str, Any]]] = []
+    for idx, ob in enumerate(obligations):
+        if ob.get("kind") == "StoichiometryUnknown":
+            reason = ob.get("regime") or "stoichiometry decision procedure unavailable"
+            results.append(Certificate(False, None, f"undecided: {reason}"))
+        else:
+            results.append(None)
+            deferred.append((idx, ob))
+    return results, deferred
+
+
 def _prepare_consistency(
     sys_eqs: Sequence[Mapping[str, Any]],
 ) -> tuple[list[Certificate | None], list[tuple[int, Mapping[str, Any]]]]:
@@ -61,16 +77,18 @@ def certify(
     if report["status"] == "Rejected":
         return Certification(False, report, (), (), ())
 
-    obligations = report["obligations"]
+    ob_slots, deferred_obs = _prepare_obligations(report["obligations"])
     eq_slots, deferred_eqs = _prepare_consistency(report.get("system_equations", ()))
     requests: list[tuple[str, Mapping[str, Any]]] = [
-        *[("obligation", ob) for ob in obligations],
+        *[("obligation", ob) for _, ob in deferred_obs],
         *[("consistency", sys_eq) for _, sys_eq in deferred_eqs],
     ]
     dispatched = discharge_mixed_batch(requests, timeout=timeout, max_workers=max_workers)
-    certificates = dispatched[: len(obligations)]
-    for (slot_idx, _), cert in zip(deferred_eqs, dispatched[len(obligations) :]):
+    for (slot_idx, _), cert in zip(deferred_obs, dispatched[: len(deferred_obs)]):
+        ob_slots[slot_idx] = cert
+    for (slot_idx, _), cert in zip(deferred_eqs, dispatched[len(deferred_obs) :]):
         eq_slots[slot_idx] = cert
+    certificates = tuple(cert for cert in ob_slots if cert is not None)
     consistency_certs = tuple(cert for cert in eq_slots if cert is not None)
 
     conservation_certs = discharge_conservation(
@@ -104,21 +122,30 @@ def certify_batch(
     source_list = list(sources)
     reports = verify_batch(source_list, search_paths=search_paths)
     flat_requests: list[tuple[str, Mapping[str, Any]]] = []
-    plan: list[tuple[int, int, list[Certificate | None], list[tuple[int, int]]] | None] = []
+    plan: list[
+        tuple[
+            list[Certificate | None],
+            list[tuple[int, int]],
+            list[Certificate | None],
+            list[tuple[int, int]],
+        ]
+        | None
+    ] = []
     for report in reports:
         if report["status"] == "Rejected":
             plan.append(None)
             continue
-        ob_start = len(flat_requests)
-        for ob in report["obligations"]:
+        ob_slots, deferred_obs = _prepare_obligations(report["obligations"])
+        ob_positions: list[tuple[int, int]] = []
+        for slot_idx, ob in deferred_obs:
+            ob_positions.append((slot_idx, len(flat_requests)))
             flat_requests.append(("obligation", ob))
-        ob_end = len(flat_requests)
         eq_slots, deferred_eqs = _prepare_consistency(report.get("system_equations", ()))
         eq_positions: list[tuple[int, int]] = []
         for slot_idx, sys_eq in deferred_eqs:
             eq_positions.append((slot_idx, len(flat_requests)))
             flat_requests.append(("consistency", sys_eq))
-        plan.append((ob_start, ob_end, eq_slots, eq_positions))
+        plan.append((ob_slots, ob_positions, eq_slots, eq_positions))
 
     all_certs = discharge_mixed_batch(flat_requests, timeout=timeout, max_workers=max_workers)
     results: list[Certification] = []
@@ -126,10 +153,12 @@ def certify_batch(
         if entry is None:
             results.append(Certification(False, report, (), (), ()))
             continue
-        ob_start, ob_end, eq_slots, eq_positions = entry
-        certs = all_certs[ob_start:ob_end]
+        ob_slots, ob_positions, eq_slots, eq_positions = entry
+        for slot_idx, req_idx in ob_positions:
+            ob_slots[slot_idx] = all_certs[req_idx]
         for slot_idx, req_idx in eq_positions:
             eq_slots[slot_idx] = all_certs[req_idx]
+        certs = tuple(cert for cert in ob_slots if cert is not None)
         eq_certs = tuple(cert for cert in eq_slots if cert is not None)
         cons_certs = discharge_conservation(
             report["conservation"],

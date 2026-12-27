@@ -6,7 +6,7 @@ use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 /// Schema version for serialized [`ArcheError`] JSON payloads.
-pub const ERROR_SCHEMA_VERSION: &str = "1.4.0";
+pub const ERROR_SCHEMA_VERSION: &str = "1.5.0";
 
 #[derive(Serialize)]
 struct ArcheErrorWireRef<'a> {
@@ -193,6 +193,22 @@ define_arche_errors! {
     RuntimeFailed {
         expression: String,
         reason: String,
+    },
+    #[code("E0015")]
+    #[error("stoichiometry violation in `{subject}` ({violation}): {reason}")]
+    StoichiometryViolated {
+        subject: String,
+        violation: String,
+        reason: String,
+        imbalance: f64,
+    },
+    #[code("E0016")]
+    #[error("detailed balance violated in `{network}`: {reason}")]
+    DetailedBalanceViolated {
+        network: String,
+        cycle: Vec<i64>,
+        reason: String,
+        margin: f64,
     },
 }
 

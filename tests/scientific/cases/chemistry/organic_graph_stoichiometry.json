@@ -78,15 +78,16 @@
       "id": "chemistry.organic_graph_stoichiometry.redox_element_charge_imbalance",
       "axis": "ADVERSARIAL_UNSOUND",
       "tier": "tier1_core",
-      "status": "frontier",
-      "requires": ["reaction_stoichiometry"],
+      "status": "active",
+      "requires": [],
       "formalism": "reaction_graph",
+      "check_mode": "certify",
       "premises": [
         "Proposed acidic permanganate oxidation of oxalate: MnO4^- + 2 C2O4^2- + 8 H^+ -> Mn^2+ + 4 CO2 + 4 H2O.",
         "Every element count balances exactly: Mn (1=1), C (4=4), H (8=8), O (4+8=12 vs 8+4=12).",
         "Net ionic charge fails conservation: LHS = -1 + 2*(-2) + 8*(+1) = +3 != +2 = RHS."
       ],
-      "argument_or_model": "// Frontier specification: elemental + ionic charge stoichiometry matrix\n// Reaction: 1 MnO4^- + 2 C2O4^2- + 8 H^+ -> 1 Mn^2+ + 4 CO2 + 4 H2O\n// Element rows (Mn, C, H, O) satisfy A*nu = 0, but charge row q^T * nu = +2 - (+3) = -1 != 0.",
+      "argument_or_model": "network AcidicPermanganateOxalate {\n    species MnO4_minus = MnO4 [charge = -1];\n    species C2O4_2minus = C2O4 [charge = -2];\n    species H_plus = H [charge = +1];\n    species Mn_2plus = Mn [charge = +2];\n    species CO2 = CO2;\n    species H2O = H2O;\n    rxn redox: 1 MnO4_minus + 2 C2O4_2minus + 8 H_plus -> 1 Mn_2plus + 4 CO2 + 4 H2O;\n}",
       "expected_verdict": "REJECT",
       "expected_diagnostic": "stoichiometry_violation",
       "non_vacuity_note": "Balanced redox stoichiometry 2 MnO4^- + 5 C2O4^2- + 16 H^+ -> 2 Mn^2+ + 10 CO2 + 8 H2O satisfies both element and charge rows (+4 = +4)."
@@ -95,15 +96,16 @@
       "id": "chemistry.organic_graph_stoichiometry.hypervalent_pentavalent_carbon_graph",
       "axis": "ADVERSARIAL_UNSOUND",
       "tier": "tier1_core",
-      "status": "frontier",
-      "requires": ["reaction_stoichiometry"],
+      "status": "active",
+      "requires": [],
       "formalism": "reaction_graph",
+      "check_mode": "certify",
       "premises": [
         "Neutral closed-shell organic molecules obey the octet rule: every neutral carbon has bond-order sum <= 4.",
         "Proposed neutral molecular graph CH3-CH(=O)-CH3 with an extra H on the carbonyl carbon gives degree 5 at C2.",
         "A pentavalent neutral carbon violates covalent valence constraints on the molecular graph."
       ],
-      "argument_or_model": "// Frontier specification: molecular graph valence verification\n// Nodes: C1, C2, C3, O1, H1..H7; bonds at C2: (C1,1), (C3,1), (O1,2), (H7,1) => sum_bond_order(C2) = 5 > 4.",
+      "argument_or_model": "molecule PentavalentCarbonGraph {\n    atom C1: C, C2: C, C3: C, O1: O,\n         H1: H, H2: H, H3: H, H4: H, H5: H, H6: H, H7: H;\n    bond C1 - C2 : 1, C2 - C3 : 1, C2 - O1 : 2, C2 - H7 : 1,\n         C1 - H1 : 1, C1 - H2 : 1, C1 - H3 : 1,\n         C3 - H4 : 1, C3 - H5 : 1, C3 - H6 : 1;\n}",
       "expected_verdict": "REJECT",
       "expected_diagnostic": "stoichiometry_violation",
       "non_vacuity_note": "Removing the spurious bond (C2, H7) reduces C2 bond-order sum to 4 (acetone C3H6O) and satisfies valence rules."

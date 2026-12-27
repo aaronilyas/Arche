@@ -23,6 +23,8 @@ pub struct ErrorMetrics {
     pub diagram: CategoryMetric,
     pub name: CategoryMetric,
     pub expression: CategoryMetric,
+    #[serde(default)]
+    pub stoichiometry: CategoryMetric,
 }
 
 impl CategoryMetric {
@@ -44,7 +46,9 @@ impl ErrorMetrics {
                 ArcheError::UnitMismatch { .. } | ArcheError::TypeMismatch { .. } => {
                     metrics.dimension.add(severity);
                 }
-                ArcheError::RegimeViolated { .. } | ArcheError::OracleFailed { .. } => {
+                ArcheError::RegimeViolated { .. }
+                | ArcheError::OracleFailed { .. }
+                | ArcheError::DetailedBalanceViolated { .. } => {
                     metrics.regime.add(severity);
                 }
                 ArcheError::IdealizationViolated { .. } => metrics.idealization.add(severity),
@@ -58,6 +62,7 @@ impl ErrorMetrics {
                 ArcheError::InvalidExpression { .. } | ArcheError::RuntimeFailed { .. } => {
                     metrics.expression.add(severity);
                 }
+                ArcheError::StoichiometryViolated { .. } => metrics.stoichiometry.add(severity),
             }
         }
         metrics
@@ -72,7 +77,9 @@ pub fn error_severity(error: &ArcheError) -> f64 {
     match error {
         ArcheError::SyntaxError { .. } => 1.0,
         ArcheError::UnitMismatch { distance, .. } => distance_severity(*distance),
-        ArcheError::RegimeViolated { margin, .. } => margin_severity(*margin, 1.0),
+        ArcheError::RegimeViolated { margin, .. }
+        | ArcheError::DetailedBalanceViolated { margin, .. } => margin_severity(*margin, 1.0),
+        ArcheError::StoichiometryViolated { imbalance, .. } => margin_severity(*imbalance, 1.0),
         ArcheError::IdealizationViolated { margin, .. } => margin_severity(*margin, 0.5),
         ArcheError::DiagramPortMismatch {
             distance: Some(distance),

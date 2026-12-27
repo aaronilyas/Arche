@@ -115,15 +115,16 @@
       "id": "chemistry.kinetics_reaction_networks.wegscheider_detailed_balance_cycle",
       "axis": "ADVERSARIAL_UNSOUND",
       "tier": "tier1_core",
-      "status": "frontier",
-      "requires": ["reaction_stoichiometry"],
+      "status": "active",
+      "requires": [],
       "formalism": "reaction_graph",
+      "check_mode": "certify",
       "premises": [
         "Closed reversible isomerization triangle A <-> B <-> C <-> A at thermal equilibrium.",
         "Microscopic reversibility imposes Wegscheider's cycle constraint k1*k2*k3 = km1*km2*km3.",
         "Assigned rates (k1=2, k2=2, k3=1; km1=1, km2=1, km3=1) give cycle ratio 4 != 1, violating detailed balance."
       ],
-      "argument_or_model": "// Frontier specification: reaction network detailed balance\n// Reactions: A <-> B (k1=2, km1=1), B <-> C (k2=2, km2=1), C <-> A (k3=1, km3=1)\n// Cycle ker(S) vector c = (1, 1, 1) requires prod_r (k_r / k_{-r})^{c_r} = 1; actual = 4.",
+      "argument_or_model": "network IsomerizationTriangle {\n    species A, B, C;\n    rxn r1: A <-> B [kf = 2 s^-1, kr = 1 s^-1];\n    rxn r2: B <-> C [kf = 2 s^-1, kr = 1 s^-1];\n    rxn r3: C <-> A [kf = 1 s^-1, kr = 1 s^-1];\n    require: detailed_balance;\n}",
       "expected_verdict": "REJECT",
       "expected_diagnostic": "unsound_inference",
       "non_vacuity_note": "Setting km3 = 4 restores k1*k2*k3 = km1*km2*km3 = 4 and eliminates the equilibrium cycle flux."

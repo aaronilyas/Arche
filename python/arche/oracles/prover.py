@@ -36,9 +36,10 @@ class Outcome(NamedTuple):
 def prove(request: dict[str, Any]) -> Outcome:
     """Proves or refutes the goal; whatever goes wrong on the way leaves it undecided."""
     try:
+        exact = bool(request.get("exact", False))
         env = {name: number(value) for name, value in request["bindings"].items()}
-        unused = eliminate(request["assumptions"], env)
-        return _judge(request["goal"], env, unused)
+        unused = eliminate(request["assumptions"], env, exact=exact)
+        return _judge(request["goal"], env, unused, exact=exact)
     except Inconsistent as error:
         return Outcome(False, None, f"inconsistent assumptions: {error}")
     except Undecided as error:
@@ -47,17 +48,21 @@ def prove(request: dict[str, Any]) -> Outcome:
         return Outcome(False, None, f"undecided: SymPy failed with {type(error).__name__}")
 
 
-def _judge(goal: dict[str, Any], env: Env, unused: int) -> Outcome:
+def _judge(goal: dict[str, Any], env: Env, unused: int, *, exact: bool = False) -> Outcome:
     op = goal["op"]
     delta = difference(evaluate(goal["lhs"], env), evaluate(goal["rhs"], env))
-    # Differences within rounding never help a strict comparison: it must hold with and without them.
-    forms = [delta.raw]
-    if op in _STRICT and delta.exact != delta.settled:
-        forms.append(delta.exact)
+    if exact:
+        primary, forms = delta.exact, [delta.exact]
+    else:
+        primary = delta.settled
+        # Differences within rounding never help a strict comparison: it must hold with and without them.
+        forms = [delta.raw]
+        if op in _STRICT and delta.exact != delta.settled:
+            forms.append(delta.exact)
 
     residual = None
-    if not delta.settled.free_symbols:
-        value = constant(delta.settled)
+    if not primary.free_symbols:
+        value = constant(primary, exact=exact)
         residual = _finite(value)
         holds = bool(_HOLDS[op](value))
         if not holds or len(forms) == 1:
@@ -67,11 +72,11 @@ def _judge(goal: dict[str, Any], env: Env, unused: int) -> Outcome:
     unknowns = set().union(*(form.free_symbols for form in forms))
     names = ", ".join(sorted(s.name for s in unknowns)) or "the unknowns"
     for thorough in (False, True):
-        verdicts = [_holds_everywhere(op, form, thorough) for form in forms]
+        verdicts = [_holds_everywhere(op, form, thorough, exact=exact) for form in forms]
         if all(verdicts):
             residual = 0.0 if op == "Eq" else residual
             return Outcome(True, residual, f"proved: holds for all real values of {names}")
-        failure = _counterexample(op, forms)
+        failure = _counterexample(op, forms, exact=exact)
         if failure is None and False in verdicts:
             failure = f"some values of {names}"
         if failure:
@@ -91,16 +96,16 @@ def _caveat(unknowns: set[Expr], env: Env, unused: int) -> str:
     return ""
 
 
-def _holds_everywhere(op: str, delta: Expr, thorough: bool) -> bool | None:
+def _holds_everywhere(op: str, delta: Expr, thorough: bool, *, exact: bool = False) -> bool | None:
     """`None` means that neither a proof nor a refutation was found."""
     if op == "Eq":
-        return vanishes(delta, thorough) or (False if nonzero(delta, thorough) else None)
+        return vanishes(delta, thorough, exact=exact) or (False if nonzero(delta, thorough, exact=exact) else None)
     if op == "Ne":
-        return nonzero(delta, thorough) or None
-    return positive(delta if op in ("Gt", "Ge") else -delta, op in _STRICT, thorough)
+        return nonzero(delta, thorough, exact=exact) or None
+    return positive(delta if op in ("Gt", "Ge") else -delta, op in _STRICT, thorough, exact=exact)
 
 
-def _counterexample(op: str, forms: list[Expr]) -> str | None:
+def _counterexample(op: str, forms: list[Expr], *, exact: bool = False) -> str | None:
     """Tries a fixed set of points at which a goal is likely to fail."""
     symbols = sorted(set().union(*(form.free_symbols for form in forms)), key=lambda s: s.name)
     random = Random(0)
@@ -112,7 +117,7 @@ def _counterexample(op: str, forms: list[Expr]) -> str | None:
     for point in points:
         values = dict(zip(symbols, point))
         try:
-            holds = all(_HOLDS[op](constant(form.xreplace(values))) for form in forms)
+            holds = all(_HOLDS[op](constant(form.xreplace(values), exact=exact)) for form in forms)
         except (Undecided, ArithmeticError):  # e.g. SymPy's PrecisionExhausted
             continue
         if not holds:

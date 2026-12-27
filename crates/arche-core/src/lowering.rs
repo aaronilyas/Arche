@@ -2,7 +2,7 @@
 //! Inputs: `Context`, `&SystemDecl`, `&ValidityEnvelope`, `&Scope`; outputs: `Outcome<SystemEquations>`, `OracleObligation`.
 
 use crate::algebra::Outcome;
-use crate::ast::{CmpOp, Constraint, Expr, SystemDecl};
+use crate::ast::{CmpOp, Constraint, Equation, Expr, Ident, Param, SystemDecl};
 use crate::diagnostic::Diagnostic;
 use crate::eval::Halt;
 use crate::geometry::Geometry;
@@ -40,10 +40,41 @@ pub fn system_equations<'a>(
     envelope: &'a ValidityEnvelope,
     scope: &'a Scope,
 ) -> Outcome<SystemEquations> {
+    lower_equations_block(
+        context,
+        &system.name,
+        &system.field.name,
+        &system.params,
+        &system.equations,
+        &envelope.constraints,
+        scope,
+    )
+}
+
+/// Lowers the `params:` definitions and `eq:` clauses of a chemistry `network`.
+pub fn network_equations<'a>(
+    context: Context<'a>,
+    name: &'a Ident,
+    params: &'a [Param],
+    equations: &'a [Equation],
+    scope: &'a Scope,
+) -> Outcome<SystemEquations> {
+    lower_equations_block(context, name, "chemistry", params, equations, &[], scope)
+}
+
+fn lower_equations_block<'a>(
+    context: Context<'a>,
+    name: &'a Ident,
+    field: &str,
+    params: &'a [Param],
+    eq_list: &'a [Equation],
+    raw_constraints: &'a [Constraint],
+    scope: &'a Scope,
+) -> Outcome<SystemEquations> {
     let source = context.source;
     let mut reducer = Reducer::new(context, scope);
-    let (mut equations, definitions) = lower_params(system, &mut reducer)?;
-    for equation in &system.equations {
+    let (mut equations, definitions) = lower_params(params, &mut reducer)?;
+    for equation in eq_list {
         let sides = [&equation.lhs, &equation.rhs];
         let geometry = Geometry::of_exprs(&sides, None, scope, context.functions);
         let lhs = reducer.reduce(&equation.lhs, geometry)?;
@@ -57,8 +88,8 @@ pub fn system_equations<'a>(
         }
     }
 
-    let mut constraints = Vec::with_capacity(envelope.constraints.len());
-    for constraint in &envelope.constraints {
+    let mut constraints = Vec::with_capacity(raw_constraints.len());
+    for constraint in raw_constraints {
         let (lhs, rhs) = reduce_constraint(&mut reducer, constraint)?;
         constraints.push(SystemConstraint {
             text: constraint.span.slice(source).to_owned(),
@@ -72,8 +103,8 @@ pub fn system_equations<'a>(
         symbolic.entry(name).or_insert(dimension);
     }
     Ok(SystemEquations {
-        system: system.name.name.clone(),
-        field: system.field.name.clone(),
+        system: name.name.clone(),
+        field: field.to_owned(),
         bindings: scope.known(),
         symbolic,
         equations: equations.texts,
@@ -81,7 +112,7 @@ pub fn system_equations<'a>(
         equation_spans: equations.spans,
         constraints,
         definitions,
-        span: system.name.span,
+        span: name.span,
     })
 }
 
@@ -151,13 +182,13 @@ pub fn obligation(
 /// Lowers valued parameters: those that are not statically known relate symbolic quantities, like
 /// equations, and those that mention quantities are definitions.
 fn lower_params<'a>(
-    system: &'a SystemDecl,
+    params: &'a [Param],
     reducer: &mut Reducer<'a>,
 ) -> Outcome<(Equations, Vec<ParamDefinition>)> {
     let Context { source, functions } = reducer.context;
     let mut equations = Equations::default();
     let mut definitions = Vec::new();
-    for param in &system.params {
+    for param in params {
         let Some(value) = param.value.as_ref() else {
             continue;
         };

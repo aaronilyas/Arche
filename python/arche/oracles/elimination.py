@@ -16,19 +16,19 @@ class Inconsistent(Exception):
     """The assumptions have no common solution, so they would imply anything."""
 
 
-def eliminate(assumptions: list[dict[str, Any]], env: Env) -> int:
+def eliminate(assumptions: list[dict[str, Any]], env: Env, *, exact: bool = False) -> int:
     """Solves equations for quantities they are linear in and adds the solutions to `env`, until none is
     left that can be used. Raises `Inconsistent` if one is found to hold nowhere."""
     pending = assumptions
     while True:
-        unused = [relation for relation in pending if not _use(relation, env)]
+        unused = [relation for relation in pending if not _use(relation, env, exact=exact)]
         if len(unused) == len(pending):
             return len(unused)
         # What is known by now may have made the others usable.
         pending = unused
 
 
-def _use(relation: dict[str, Any], env: Env) -> bool:
+def _use(relation: dict[str, Any], env: Env, *, exact: bool = False) -> bool:
     if relation["op"] != "Eq":
         return False
     try:
@@ -38,14 +38,15 @@ def _use(relation: dict[str, Any], env: Env) -> bool:
     except Undecided:
         # The equation itself might be undefined for some values, so nothing is concluded from it.
         return False
-    residual = difference(lhs, rhs).settled
+    diff = difference(lhs, rhs)
+    residual = diff.exact if exact else diff.settled
     if not residual.free_symbols:
-        if constant(residual) != 0:
+        if constant(residual, exact=exact) != 0:
             raise Inconsistent("an equation is numerically false")
         return True
-    solution = _solve(residual, relation["lhs"])
+    solution = _solve(residual, relation["lhs"], exact=exact)
     if solution is None:
-        if nonzero(residual, thorough=False):
+        if nonzero(residual, thorough=False, exact=exact):
             raise Inconsistent("an equation has no solution")
         return False
 
@@ -58,7 +59,7 @@ def _use(relation: dict[str, Any], env: Env) -> bool:
     return True
 
 
-def _solve(residual: Expr, defined: list[Any]) -> tuple[Symbol, Expr, Expr] | None:
+def _solve(residual: Expr, defined: list[Any], *, exact: bool = False) -> tuple[Symbol, Expr, Expr] | None:
     """Solves `residual = 0`, given in expanded form, for a symbol whose coefficient is nonzero everywhere.
     Returns the symbol, its coefficient, and its value."""
     candidates = []
@@ -81,6 +82,6 @@ def _solve(residual: Expr, defined: list[Any]) -> tuple[Symbol, Expr, Expr] | No
         return not coefficient.is_Rational, not is_definition, unknown.name
 
     for unknown, coefficient, negated_rest in sorted(candidates, key=preference):
-        if nonzero(coefficient):
+        if nonzero(coefficient, exact=exact):
             return unknown, coefficient, negated_rest / coefficient
     return None

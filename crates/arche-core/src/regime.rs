@@ -226,7 +226,9 @@ pub fn violation_error(
 ) -> ArcheError {
     let text = constraint.span.slice(source).to_owned();
     match constraint.kind {
-        ConstraintKind::Regime => ArcheError::RegimeViolated {
+        ConstraintKind::Regime
+        | ConstraintKind::DetailedBalance
+        | ConstraintKind::StoichiometryUnknown => ArcheError::RegimeViolated {
             regime: text,
             reason,
             lhs_si,

@@ -17,8 +17,8 @@ fn version() -> &'static str {
 /// Parse and statically check one `.arc` program, given as a `str`.
 ///
 /// Returns the verification report as a dict with the keys `status` ("Verified", "Conditional" or
-/// "Rejected"), `diagnostics`, `metrics`, `obligations`, `conservation`, `diagram_wires`, and
-/// `system_equations`. An invalid program is reported in `diagnostics`, never raised. Imported modules
+/// "Rejected"), `diagnostics`, `metrics`, `obligations`, `conservation`, `diagram_wires`,
+/// `system_equations`, and `reaction_networks`. An invalid program is reported in `diagnostics`, never raised. Imported modules
 /// are looked up in `search_paths`, in order, and then in the bundled standard library. The GIL is
 /// released while checking.
 #[pyfunction]

@@ -46,38 +46,24 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "conservation": 0.40,
 }
 
-# Complete mapping of Arche compiler error codes E0001-E0014 to tiered scoring categories:
-# E0001 syntax; E0002/E0003/E0007/E0008/E0009/E0012/E0013/E0014 static-typing/units tier;
-# E0004 regime; E0005/E0010 diagram; E0006 oracle; E0011 idealization.
+# Mapping of Arche compiler error codes E0001-E0016 to tiered scoring categories.
 _CATEGORY_BY_CODE_OR_KIND: dict[str, str] = {
-    "E0001": "syntax",
-    "SyntaxError": "syntax",
-    "E0002": "units",
-    "UnitMismatch": "units",
-    "E0003": "units",
-    "TraitMissing": "units",
-    "E0004": "regime",
-    "RegimeViolated": "regime",
-    "E0005": "diagram",
-    "DiagramPortMismatch": "diagram",
-    "E0006": "oracle",
-    "OracleFailed": "oracle",
-    "E0007": "units",
-    "UnresolvedName": "units",
-    "E0008": "units",
-    "DuplicateDefinition": "units",
-    "E0009": "units",
-    "InvalidExpression": "units",
-    "E0010": "diagram",
-    "DiagramPortDangling": "diagram",
-    "E0011": "idealization",
-    "IdealizationViolated": "idealization",
-    "E0012": "units",
-    "ImportFailed": "units",
-    "E0013": "units",
-    "TypeMismatch": "units",
-    "E0014": "units",
-    "RuntimeFailed": "units",
+    "E0001": "syntax", "SyntaxError": "syntax",
+    "E0002": "units", "UnitMismatch": "units",
+    "E0003": "units", "TraitMissing": "units",
+    "E0004": "regime", "RegimeViolated": "regime",
+    "E0005": "diagram", "DiagramPortMismatch": "diagram",
+    "E0006": "oracle", "OracleFailed": "oracle",
+    "E0007": "units", "UnresolvedName": "units",
+    "E0008": "units", "DuplicateDefinition": "units",
+    "E0009": "units", "InvalidExpression": "units",
+    "E0010": "diagram", "DiagramPortDangling": "diagram",
+    "E0011": "idealization", "IdealizationViolated": "idealization",
+    "E0012": "units", "ImportFailed": "units",
+    "E0013": "units", "TypeMismatch": "units",
+    "E0014": "units", "RuntimeFailed": "units",
+    "E0015": "conservation", "StoichiometryViolated": "conservation",
+    "E0016": "regime", "DetailedBalanceViolated": "regime",
 }
 
 _METRICS_CATEGORY_MAP: tuple[tuple[str, str], ...] = (
@@ -88,6 +74,7 @@ _METRICS_CATEGORY_MAP: tuple[tuple[str, str], ...] = (
     ("diagram", "diagram"),
     ("regime", "regime"),
     ("idealization", "idealization"),
+    ("stoichiometry", "conservation"),
 )
 
 
@@ -129,9 +116,10 @@ def _diagnostic_severity(diagnostic: Mapping[str, Any]) -> float:
     error = diagnostic.get("error", {})
     details = error.get("details", {}) if isinstance(error, Mapping) else {}
     if isinstance(details, Mapping):
-        distance = details.get("distance")
-        if isinstance(distance, (int, float)) and not isinstance(distance, bool) and math.isfinite(distance) and distance >= 0:
-            return 1.0 + math.log1p(float(distance))
+        for key in ("distance", "imbalance"):
+            val = details.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val) and val >= 0:
+                return 1.0 + math.log1p(float(val))
         margin = details.get("margin")
         if isinstance(margin, (int, float)) and not isinstance(margin, bool) and math.isfinite(margin) and margin >= 0:
             scale = 0.5 if error.get("kind") == "IdealizationViolated" else 1.0

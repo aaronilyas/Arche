@@ -93,6 +93,10 @@ impl<'s> Parser<'s> {
         token.span.slice(self.source)
     }
 
+    pub fn slice(&self, span: Span) -> &'s str {
+        span.slice(self.source)
+    }
+
     pub fn bump(&mut self) -> Token {
         let token = self.peek();
         self.pos = (self.pos + 1).min(self.tokens.len());
@@ -218,10 +222,13 @@ impl<'s> Parser<'s> {
     pub fn at_item_start(&self) -> bool {
         use TokenKind::{ColonColon, Eof, Ident, LBrace, LParen, Semi};
         let (next, third) = (self.peek_at(1).kind, self.peek_at(2).kind);
-        // `import` and `fn` are not reserved.
+        // `import`, `fn`, `molecule`, and `network` are contextual keywords.
         (self.at_item_keyword() && matches!(next, Ident | LBrace | Eof))
             || (next == Ident && third == LParen && self.at_word("fn"))
             || (next == Ident && matches!(third, ColonColon | Semi) && self.at_word("import"))
+            || (next == Ident
+                && matches!(third, LBrace | Eof)
+                && (self.at_word("molecule") || self.at_word("network")))
     }
 
     /// Whether the current item cannot continue: `}`, a new item, or end of input.

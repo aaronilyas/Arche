@@ -6,6 +6,7 @@ use crate::cursor::{Parsed, Parser};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::lexer::TokenKind;
+use crate::rational::Rat;
 use crate::units::Dimension;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -139,6 +140,45 @@ pub fn resolve_unit(source: &str, unit: &UnitExpr) -> Result<Quantity, Vec<Diagn
             reason: "unit exponents or scale are out of range".to_owned(),
         };
         vec![Diagnostic::new(error, unit.span)]
+    })
+}
+
+/// Resolves a unit expression's SI scale as an exact `Rat`, or `None` on overflow or unknown unit.
+pub(crate) fn resolve_unit_rat(unit: &UnitExpr) -> Option<Rat> {
+    let mut total = Rat::ONE;
+    for factor in &unit.factors {
+        let base = resolve_symbol_rat(&factor.symbol.name)?;
+        let pow = base.checked_pow(i64::from(factor.exponent))?;
+        total = total.checked_mul(pow)?;
+    }
+    Some(total)
+}
+
+fn resolve_symbol_rat(symbol: &str) -> Option<Rat> {
+    let exact_base = |name: &str| -> Option<(Rat, bool)> {
+        let unit = UNITS.iter().find(|u| u.0 == name)?;
+        let scale = match name {
+            "g" | "L" => Rat::new(1, 1000)?,
+            "bar" => Rat::from_int(100_000),
+            "min" => Rat::from_int(60),
+            "h" => Rat::from_int(3600),
+            "eV" => Rat::from_decimal_str("1.602176634e-19")?,
+            _ => Rat::ONE,
+        };
+        Some((scale, unit.3))
+    };
+    if let Some((scale, _)) = exact_base(symbol) {
+        return Some(scale);
+    }
+    const PREFIX_POW: &[(&str, i64)] = &[
+        ("Q", 30), ("R", 27), ("Y", 24), ("Z", 21), ("E", 18), ("P", 15), ("T", 12), ("G", 9),
+        ("M", 6), ("k", 3), ("h", 2), ("da", 1), ("d", -1), ("c", -2), ("m", -3),
+        ("\u{00B5}", -6), ("\u{03BC}", -6), ("u", -6), ("n", -9), ("p", -12), ("f", -15),
+        ("a", -18), ("z", -21), ("y", -24), ("r", -27), ("q", -30),
+    ];
+    PREFIX_POW.iter().find_map(|&(prefix, exp)| {
+        let (scale, prefixable) = exact_base(symbol.strip_prefix(prefix)?)?;
+        prefixable.then(|| scale.checked_mul(Rat::from_int(10).checked_pow(exp)?))?
     })
 }
 

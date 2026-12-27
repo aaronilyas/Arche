@@ -49,7 +49,11 @@ impl Parser<'_> {
                 TokenKind::Diagram => self.diagram_decl().map(Item::Diagram),
                 _ if self.at_word("import") => self.import_decl().map(Item::Import),
                 _ if self.at_word("fn") => self.fn_decl().map(Item::Function),
-                _ => self.unexpected("`import`, `trait`, `field`, `system`, `diagram` or `fn`"),
+                _ if self.at_word("molecule") => self.molecule_decl().map(Item::Molecule),
+                _ if self.at_word("network") => self.network_decl().map(Item::Network),
+                _ => self.unexpected(
+                    "`import`, `trait`, `field`, `system`, `diagram`, `molecule`, `network` or `fn`",
+                ),
             };
             match item {
                 Ok(item) => items.push(item),
@@ -176,7 +180,7 @@ impl Parser<'_> {
 
     /// Parses `{ clause* }`, recovering after each faulty clause. Fails only if there is no body.
     /// `clause` must consume its own terminator through `end_clause`.
-    fn body(
+    pub(crate) fn body(
         &mut self,
         keyword: Span,
         body: Body,
@@ -189,6 +193,8 @@ impl Parser<'_> {
             let clause_follows = match body {
                 Body::Quantities | Body::System => self.at_label(),
                 Body::Diagram => self.at_diagram_clause(),
+                Body::Molecule => self.at_molecule_clause(),
+                Body::Network => self.at_network_clause(),
             };
             if !clause_follows {
                 self.skip_until(|p| {
@@ -259,6 +265,8 @@ impl Parser<'_> {
         match body {
             Body::System => self.at_keyword_label(SYSTEM_CLAUSES),
             Body::Diagram => self.at_diagram_clause(),
+            Body::Molecule => self.at_molecule_clause(),
+            Body::Network => self.at_network_clause(),
             Body::Quantities => {
                 self.at_keyword_label(&["regime", "assume"])
                     || (self.at_label() && self.at_line_start())
