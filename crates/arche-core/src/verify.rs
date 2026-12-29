@@ -2,7 +2,7 @@
 //! Inputs: `&str` source or `&Path`, `&[PathBuf]` search roots; output: `VerificationReport`.
 
 use crate::ast::ReactionNetworkIR;
-use crate::checker::{check, CheckOutcome};
+use crate::checker::{check_with_main_len, CheckOutcome};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{ConservationObligation, DiagramWire};
 use crate::error::ArcheError;
@@ -82,7 +82,7 @@ pub fn verify_file(path: &Path, search_paths: &[PathBuf]) -> VerificationReport 
 /// Checks a resolved program, unless it has syntax or import errors.
 fn report(resolved: &Resolved) -> VerificationReport {
     let mut outcome = if resolved.diagnostics.is_empty() {
-        check(&resolved.source, &resolved.program)
+        check_with_main_len(&resolved.source, &resolved.program, resolved.map.main_len())
     } else {
         CheckOutcome {
             diagnostics: resolved.diagnostics.clone(),

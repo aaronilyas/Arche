@@ -49,6 +49,12 @@ pub enum Function {
     Dot,
     Cross,
     Norm,
+    /// Dimension-aware numerical solvers and system ODE simulation.
+    Integrate,
+    SolveRoot,
+    LinearSolve,
+    OdeStep,
+    Simulate,
 }
 
 /// What a differential operator does to the shape of its argument.
@@ -71,7 +77,11 @@ impl Function {
             | Self::Pow
             | Self::Min
             | Self::Max
-            | Self::Push => (2, 2),
+            | Self::Push
+            | Self::LinearSolve => (2, 2),
+            Self::Simulate => (3, 3),
+            Self::Integrate | Self::SolveRoot => (3, 4),
+            Self::OdeStep => (4, 5),
             _ => (1, 1),
         }
     }
@@ -123,6 +133,11 @@ pub fn lookup(name: &str) -> Option<Function> {
         "dot" => Function::Dot,
         "cross" => Function::Cross,
         "norm" => Function::Norm,
+        "integrate" => Function::Integrate,
+        "solve_root" => Function::SolveRoot,
+        "linear_solve" => Function::LinearSolve,
+        "ode_step" => Function::OdeStep,
+        "simulate" => Function::Simulate,
         _ => return None,
     })
 }

@@ -153,6 +153,11 @@ impl Resolver<'_> {
 }
 
 impl SourceMap {
+    /// Byte length of the main source file before any appended imported modules.
+    pub const fn main_len(&self) -> usize {
+        self.main
+    }
+
     /// Replaces a location in a module by the import in the main file that led to it.
     pub fn in_main(&self, span: Span) -> Span {
         self.module(span).map_or(span, |module| module.import)

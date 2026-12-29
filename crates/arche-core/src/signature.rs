@@ -7,7 +7,8 @@ use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::functions::lookup;
 use crate::geometry::Geometry;
-use crate::infer::Inference;
+use crate::infer::{Inference, ReturnMode};
+use crate::models::ModelRegistry;
 use crate::scope::{Scope, Symbol};
 use crate::type_defs::TypeDefs;
 use crate::type_table::TypeTable;
@@ -34,6 +35,7 @@ pub struct Context<'a> {
     pub functions: &'a Functions<'a>,
     pub types: &'a TypeDefs,
     pub expr_types: &'a TypeTable,
+    pub models: &'a ModelRegistry<'a>,
 }
 
 /// Resolves the signatures of all functions.
@@ -75,16 +77,18 @@ pub fn resolve_functions<'a>(
     functions
 }
 
-/// Checks the bodies of all functions, including repeated definitions, returning resolved expression types.
+/// Checks the bodies of all functions, including repeated definitions, recording resolved expression types.
 pub fn check_functions(
     source: &str,
     functions: &Functions,
     types: &TypeDefs,
+    models: &ModelRegistry,
     program: &Program,
+    table: &mut TypeTable,
     diagnostics: &mut Vec<Diagnostic>,
-) -> TypeTable {
+) {
     if functions.is_empty() {
-        return TypeTable::default();
+        return;
     }
     let empty = TypeTable::default();
     let context = Context {
@@ -92,8 +96,8 @@ pub fn check_functions(
         functions,
         types,
         expr_types: &empty,
+        models,
     };
-    let mut table = TypeTable::default();
     for decl in declarations(program) {
         let names = decl.params.iter().map(|param| &param.name);
         report_duplicates("parameter", names, diagnostics);
@@ -110,8 +114,8 @@ pub fn check_functions(
         let returns = Typing::from(ret_vt.as_ref());
         let geometry = Geometry::of_function(decl, context.functions);
         let mut inference = Inference {
-            returns: Some(returns.clone()),
-            ..Inference::new(context, &scope, geometry, diagnostics).with_types(&mut table)
+            returns: Some(ReturnMode::Fixed(returns.clone())),
+            ..Inference::new(context, &scope, geometry, diagnostics).with_types(table)
         };
         let found = inference.value_block_expected(&decl.body, Some(&returns));
         if returns.unify(&found).is_none() {
@@ -124,7 +128,6 @@ pub fn check_functions(
         }
     }
     report_recursion(program, diagnostics);
-    table
 }
 
 /// Reports functions that call themselves, directly or not: without recursion, every call terminates.
@@ -139,12 +142,14 @@ fn report_recursion(program: &Program, diagnostics: &mut Vec<Diagnostic>) {
             continue;
         };
         decl.body.walk(
-            &mut |expr| {
-                if let ExprKind::Call { function, .. } = &expr.kind {
-                    if defined.contains(function.name.as_str()) {
-                        calls.insert(&function.name);
-                    }
+            &mut |expr| match &expr.kind {
+                ExprKind::Call { function, .. } if defined.contains(function.name.as_str()) => {
+                    calls.insert(&function.name);
                 }
+                ExprKind::Symbol(name) if defined.contains(name.as_str()) => {
+                    calls.insert(name);
+                }
+                _ => {}
             },
             &mut |_| {},
         );

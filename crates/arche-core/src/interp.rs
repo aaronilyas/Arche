@@ -10,13 +10,14 @@ use crate::signature::Context;
 use crate::span::Span;
 use crate::type_table::TypeTable;
 use crate::types::{Shape, ValueType};
+use std::borrow::Cow;
 
 /// Deepest nesting of expressions, blocks, and calls while running, bounding native stack use.
 const MAX_DEPTH: usize = 300;
 
 /// One local variable slot, carrying its runtime value and resolved static type when known.
 pub struct Local<'a, S> {
-    pub name: &'a str,
+    pub name: Cow<'a, str>,
     pub value: Value<S>,
     pub ty: Option<ValueType>,
 }
@@ -66,7 +67,11 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
     }
 
     pub(crate) fn push_local(&mut self, name: &'a str, value: Value<A::Scalar>, ty: Option<ValueType>) {
-        self.locals.push(Local { name, value, ty });
+        self.locals.push(Local { name: Cow::Borrowed(name), value, ty });
+    }
+
+    pub(crate) fn push_owned_local(&mut self, name: String, value: Value<A::Scalar>, ty: Option<ValueType>) {
+        self.locals.push(Local { name: Cow::Owned(name), value, ty });
     }
 
     pub(crate) fn find_local(&self, name: &str) -> Option<&Local<'a, A::Scalar>> {
@@ -74,7 +79,7 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             .get(self.frame..)?
             .iter()
             .rev()
-            .find(|local| local.name == name)
+            .find(|local| local.name.as_ref() == name)
     }
 
     pub const fn with_step_limit(mut self, max_steps: usize) -> Self {
@@ -162,7 +167,9 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             ExprKind::Binary { .. } => self.binary(expr),
             ExprKind::Pow { base, exponent } => self.eval_pow(expr, base, exponent),
             ExprKind::Call { function, args } => self.call(expr, function, args),
+            ExprKind::CallExpr(ce) => self.eval_call_expr(expr, &ce.callee, &ce.args),
             ExprKind::MethodCall(mc) => self.method_call(expr, &mc.receiver, &mc.method, &mc.args),
+            ExprKind::Closure(cl) => self.eval_closure(expr, cl),
             ExprKind::Compare { op, lhs, rhs } => {
                 let (a, b) = (self.eval(lhs)?, self.eval(rhs)?);
                 self.compare_values(*op, lhs, rhs, a, b).map(Value::Bool)
@@ -237,10 +244,22 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
     }
 
     fn symbol(&mut self, expr: &'a Expr, name: &str) -> Outcome<Value<A::Scalar>> {
-        match self.find_local(name) {
-            Some(local) => Ok(local.value.clone()),
-            None => self.algebra.free(expr, name),
+        if let Some(local) = self.find_local(name) {
+            return Ok(local.value.clone());
         }
+        if self.context.functions.contains_key(name) {
+            return Ok(Value::FnRef(name.to_owned()));
+        }
+        if self.context.models.systems.contains_key(name) {
+            return self.instantiate_system(name, &[], expr.span);
+        }
+        if self.context.models.networks.contains_key(name) {
+            return Ok(Value::Network(name.to_owned()));
+        }
+        if self.context.models.molecules.contains_key(name) {
+            return Ok(Value::Molecule(name.to_owned()));
+        }
+        self.algebra.free(expr, name)
     }
 
     pub fn tensor(&mut self, expr: &'a Expr) -> Outcome<Tensor<A::Scalar>> {

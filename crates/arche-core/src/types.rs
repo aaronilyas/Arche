@@ -34,6 +34,12 @@ pub enum ValueType {
     List(Box<ValueType>),
     Struct(String),
     Enum(String),
+    Fn(Box<(Vec<ValueType>, ValueType)>),
+    System(String),
+    Network(String),
+    Molecule(String),
+    /// A specific named species inside a reaction network `(network_name, species_name)`.
+    Species(Box<(String, String)>),
 }
 
 impl Shape {
@@ -136,6 +142,21 @@ impl ValueType {
                 let elem = Self::resolve(source, elem, types, diagnostics)?;
                 Some(Self::List(Box::new(elem)))
             }
+            TypeKind::Fn { params, returns } => {
+                let mut resolved = Vec::with_capacity(params.len());
+                let mut ok = true;
+                for p in params {
+                    match Self::resolve(source, p, types, diagnostics) {
+                        Some(ty) => resolved.push(ty),
+                        None => ok = false,
+                    }
+                }
+                let ret = Self::resolve(source, returns, types, diagnostics);
+                match (ok, ret) {
+                    (true, Some(r)) => Some(Self::Fn(Box::new((resolved, r)))),
+                    _ => None,
+                }
+            }
             TypeKind::Scalar(unit) => {
                 if let [f] = unit.factors.as_slice() {
                     if f.exponent == 1 && f.den == 1 {
@@ -144,6 +165,15 @@ impl ValueType {
                         }
                         if types.enums.contains_key(&f.symbol.name) {
                             return Some(Self::Enum(f.symbol.name.clone()));
+                        }
+                        if types.systems.contains(&f.symbol.name) {
+                            return Some(Self::System(f.symbol.name.clone()));
+                        }
+                        if types.networks.contains(&f.symbol.name) {
+                            return Some(Self::Network(f.symbol.name.clone()));
+                        }
+                        if types.molecules.contains(&f.symbol.name) {
+                            return Some(Self::Molecule(f.symbol.name.clone()));
                         }
                     }
                 }

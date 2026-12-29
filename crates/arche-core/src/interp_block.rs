@@ -36,7 +36,10 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
         {
             self.push_local(&param.name.name, arg, ty.clone());
         }
-        let result = self.block_expected(&signature.decl.body, signature.returns.as_ref());
+        let result = match self.check_runtime_contracts(signature, span) {
+            Ok(()) => self.block_expected(&signature.decl.body, signature.returns.as_ref()),
+            Err(err) => Err(err),
+        };
         self.locals.truncate(base);
         self.frame = frame;
         self.geometry = geometry;

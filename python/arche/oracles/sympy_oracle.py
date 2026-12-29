@@ -34,6 +34,7 @@ def _encode_request(obligation: Mapping[str, Any], timeout: float) -> bytes:
         "assumptions": obligation["assumptions"],
         "bindings": {name: quantity["value"] for name, quantity in obligation["bindings"].items()},
         "exact": obligation.get("kind") == "DetailedBalance",
+        "fn_contract": obligation.get("function") is not None,
         "timeout": min(timeout, 1e6),
     }
     return json.dumps(request, allow_nan=False).encode() + b"\n"

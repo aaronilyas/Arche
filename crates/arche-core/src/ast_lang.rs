@@ -1,7 +1,7 @@
 //! Syntax nodes of the executable language: imports, types, structs, enums, functions, patterns, blocks, statements.
 //! Inputs: constructed by parser modules; outputs: `ImportDecl`, `TypeExpr`, `StructDecl`, `EnumDecl`, `FnDecl`, `Block`, `Stmt`.
 
-use crate::ast::{BinaryOp, Expr, Ident, UnitExpr};
+use crate::ast::{BinaryOp, Constraint, Expr, Ident, UnitExpr};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,10 @@ pub enum TypeKind {
     Complex(UnitExpr),
     Tuple(Vec<TypeExpr>),
     List(Box<TypeExpr>),
+    Fn {
+        params: Vec<TypeExpr>,
+        returns: Box<TypeExpr>,
+    },
 }
 
 /// `struct Name { field: type, ... }`
@@ -77,12 +81,16 @@ pub struct EnumVariantDecl {
     pub span: Span,
 }
 
-/// `fn name(param: type, ...) -> type { ... }` — a pure function.
+/// `fn name(param: type, ...) -> type [in Field] [requires: ...;] [assume: ...;] { ... }`
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FnDecl {
     pub name: Ident,
     pub params: Vec<FnParam>,
     pub returns: TypeExpr,
+    #[serde(default)]
+    pub field: Option<Ident>,
+    #[serde(default)]
+    pub contracts: Vec<Constraint>,
     pub body: Block,
     pub span: Span,
 }
@@ -91,6 +99,28 @@ pub struct FnDecl {
 pub struct FnParam {
     pub name: Ident,
     pub ty: TypeExpr,
+}
+
+/// One parameter of a closure literal `|x: m, y| ...`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClosureParam {
+    pub name: Ident,
+    pub ty: Option<TypeExpr>,
+}
+
+/// Closure literal `|params...| [-> RetType] body`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClosureExpr {
+    pub params: Vec<ClosureParam>,
+    pub returns: Option<TypeExpr>,
+    pub body: Expr,
+}
+
+/// Indirect call `callee(args...)` on a closure, function-typed expression, or indexed/field callable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CallExprNode {
+    pub callee: Expr,
+    pub args: Vec<Expr>,
 }
 
 /// `{ statement* tail? }`; the block's value is that of `tail`.

@@ -97,22 +97,12 @@ impl Parser<'_> {
             if is_neg && !p.slice(operand.span).starts_with(['(', '-']) {
                 match &operand.kind {
                     ExprKind::Literal { value, unit: Some(unit), .. } if is_affine_unit_expr(unit) => {
-                        return p.node(
-                            ExprKind::Literal { value: -*value, raw_int: None, unit: Some(unit.clone()) },
-                            span,
-                        );
+                        return p.node(ExprKind::Literal { value: -*value, raw_int: None, unit: Some(unit.clone()) }, span);
                     }
                     ExprKind::Literal { unit: None, raw_int: None, .. }
                         if p.slice(operand.span) == "9223372036854775808" =>
                     {
-                        return p.node(
-                            ExprKind::Literal {
-                                value: i64::MIN as f64,
-                                raw_int: Some(i64::MIN),
-                                unit: None,
-                            },
-                            span,
-                        );
+                        return p.node(ExprKind::Literal { value: i64::MIN as f64, raw_int: Some(i64::MIN), unit: None }, span);
                     }
                     _ => {}
                 }
@@ -144,6 +134,8 @@ impl Parser<'_> {
                 base = self.node(ExprKind::Index { base: Box::new(base), index: Box::new(index) }, span)?;
             } else if self.eat(TokenKind::Dot) {
                 base = self.dot_access(base)?;
+            } else if self.at(TokenKind::LParen) && is_callable_base(&base.kind) {
+                base = self.postfix_call(base)?;
             } else {
                 return Ok(base);
             }
@@ -166,6 +158,7 @@ impl Parser<'_> {
             TokenKind::Number => self.literal(),
             TokenKind::LParen => self.nested(Self::group),
             TokenKind::LBracket => self.nested(Self::vector),
+            TokenKind::Pipe | TokenKind::OrOr => self.closure_expr(),
             TokenKind::Ident => {
                 let word = self.text(token);
                 if word == "if" {
@@ -284,11 +277,12 @@ impl Parser<'_> {
         self.nodes += 1;
         if self.nodes > MAX_NODES {
             let last = self.previous().map_or(span, |token| token.span);
-            return self.fail(
-                format!("expression has more than {MAX_NODES} operands and operators; split it up"),
-                last,
-            );
+            return self.fail(format!("expression has more than {MAX_NODES} operands and operators; split it up"), last);
         }
         Ok(Expr { kind, span })
     }
+}
+
+fn is_callable_base(kind: &ExprKind) -> bool {
+    !matches!(kind, ExprKind::Binary { .. } | ExprKind::Neg(_) | ExprKind::Pow { .. })
 }

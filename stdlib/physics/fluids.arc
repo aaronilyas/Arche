@@ -56,3 +56,13 @@ fn is_laminar(Re: 1) -> bool {
 fn poiseuille_drop(mu_visc: Pa*s, L: m, v: m/s, D_pipe: m) -> Pa {
     32 * mu_visc * L * v / D_pipe^2
 }
+
+// Contract-guarded Hagen-Poiseuille drag force on the inner pipe wall in ViscousPipeFlow.
+fn pipe_wall_drag(rho: kg/m^3, mu_visc: Pa*s, L: m, v_mean: m/s, D_pipe: m, Re: 1) -> N
+    in ViscousPipeFlow
+    requires: Re * mu_visc == rho * v_mean * D_pipe;
+{
+    let dp = 32 * mu_visc * L * v_mean / D_pipe^2;
+    let area = 0.25 * pi * D_pipe^2;
+    dp * area
+}

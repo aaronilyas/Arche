@@ -39,6 +39,9 @@ impl Geometry {
         };
         let mut space = decl.params.iter().map(|p| &p.ty).chain([&decl.returns]).any(has_tensor_annotation);
         for param in &decl.params { detector.bind_type_expr(&param.name.name, &param.ty); }
+        for c in &decl.contracts {
+            space |= detector.expr(&c.lhs, 0) | detector.expr(&c.rhs, 0);
+        }
         space |= detector.block(&decl.body, detector.return_list_depth);
         Self::of(space)
     }
@@ -201,6 +204,22 @@ impl<'a> Detector<'a> {
                 let push_d = if function.name == "push" { args.first().map_or(0, |r| self.expr_list_depth(r).saturating_sub(1)) } else { 0 };
                 args.iter().enumerate().fold(space, |s, (i, a)| s | self.expr(a, if i == 1 { push_d } else { 0 }))
             }
+            ExprKind::CallExpr(ce) => {
+                let space = self.expr(&ce.callee, 0);
+                ce.args.iter().fold(space, |s, a| s | self.expr(a, 0))
+            }
+            ExprKind::Closure(cl) => self.with_scope(|this| {
+                let mut space = cl.returns.as_ref().is_some_and(has_tensor_annotation);
+                for p in &cl.params {
+                    if let Some(ty) = &p.ty {
+                        space |= has_tensor_annotation(ty);
+                        this.bind_type_expr(&p.name.name, ty);
+                    } else {
+                        this.push_binding(&p.name.name, 0, false);
+                    }
+                }
+                space | this.expr(&cl.body, cl.returns.as_ref().map_or(0, type_list_depth))
+            }),
             ExprKind::MethodCall(mc) => {
                 let space = self.expr(&mc.receiver, 0);
                 let d = if mc.method.name == "push" { self.expr_list_depth(&mc.receiver).saturating_sub(1) } else { 0 };
@@ -255,6 +274,9 @@ fn has_tensor_annotation(ty: &TypeExpr) -> bool {
         TypeKind::Vector { .. } | TypeKind::Matrix { .. } => true,
         TypeKind::List(elem) => has_tensor_annotation(elem),
         TypeKind::Tuple(items) => items.iter().any(has_tensor_annotation),
+        TypeKind::Fn { params, returns } => {
+            params.iter().any(has_tensor_annotation) || has_tensor_annotation(returns)
+        }
         _ => false,
     }
 }

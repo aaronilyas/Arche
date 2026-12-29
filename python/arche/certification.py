@@ -33,7 +33,7 @@ class Certification:
 def _prepare_obligations(
     obligations: Sequence[Mapping[str, Any]],
 ) -> tuple[list[Certificate | None], list[tuple[int, Mapping[str, Any]]]]:
-    """Short-circuits `StoichiometryUnknown` obligations conservatively and queues the rest for SymPy."""
+    """Short-circuits `StoichiometryUnknown` conservatively and queues regime/assumption/fn-contract obligations."""
     results: list[Certificate | None] = []
     deferred: list[tuple[int, Mapping[str, Any]]] = []
     for idx, ob in enumerate(obligations):

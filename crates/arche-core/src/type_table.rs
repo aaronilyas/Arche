@@ -190,11 +190,20 @@ impl TypeTable {
                 }
             }
             ExprKind::Block(block) => self.concretize_block(block, target),
+            ExprKind::Closure(cl) => {
+                if let ValueType::Fn(sig) = target {
+                    self.concretize(&cl.body, &sig.1);
+                }
+            }
             _ => {}
         }
     }
 }
 
-const fn key(span: Span) -> SpanKey {
+pub(crate) const fn span_key(span: Span) -> SpanKey {
     (span.start.offset, span.end.offset)
+}
+
+const fn key(span: Span) -> SpanKey {
+    span_key(span)
 }

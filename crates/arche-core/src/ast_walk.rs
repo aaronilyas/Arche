@@ -128,6 +128,19 @@ impl Expr {
                     item.walk(visit, annotation);
                 }
             }
+            ExprKind::CallExpr(ce) => {
+                ce.callee.walk(visit, annotation);
+                for arg in &ce.args {
+                    arg.walk(visit, annotation);
+                }
+            }
+            ExprKind::Closure(cl) => {
+                for p in &cl.params {
+                    p.ty.iter().for_each(&mut *annotation);
+                }
+                cl.returns.iter().for_each(&mut *annotation);
+                cl.body.walk(visit, annotation);
+            }
             ExprKind::MethodCall(mc) => {
                 mc.receiver.walk(visit, annotation);
                 for arg in &mc.args {

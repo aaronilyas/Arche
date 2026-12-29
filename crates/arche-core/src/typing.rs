@@ -26,6 +26,11 @@ pub enum Typing {
     List(Option<Box<Typing>>),
     Struct(String),
     Enum(String),
+    Fn(Box<(Vec<Typing>, Typing)>),
+    System(String),
+    Network(String),
+    Molecule(String),
+    Species(Box<(String, String)>),
 }
 
 impl Typing {
@@ -70,6 +75,11 @@ impl Typing {
             }
             (List(None), List(elem)) | (List(elem), List(None)) => Some(List(elem.clone())),
             (List(Some(a)), List(Some(b))) => a.unify(b).map(|t| List(Some(Box::new(t)))),
+            (Fn(a), Fn(b)) if a.0.len() == b.0.len() => {
+                let params: Option<Vec<_>> = a.0.iter().zip(&b.0).map(|(x, y)| x.unify(y)).collect();
+                let ret = a.1.unify(&b.1)?;
+                params.map(|ps| Fn(Box::new((ps, ret))))
+            }
             _ => (self == other).then(|| self.clone()),
         }
     }
@@ -84,6 +94,7 @@ impl Typing {
             | Self::Complex(None) => true,
             Self::Tuple(items) => items.iter().any(Self::is_polymorphic),
             Self::List(Some(elem)) => elem.is_polymorphic(),
+            Self::Fn(sig) => sig.0.iter().any(Self::is_polymorphic) || sig.1.is_polymorphic(),
             _ => false,
         }
     }
@@ -113,6 +124,15 @@ impl Typing {
             }
             Self::Struct(name) => Some(ValueType::Struct(name.clone())),
             Self::Enum(name) => Some(ValueType::Enum(name.clone())),
+            Self::Fn(sig) => {
+                let ps: Option<Vec<_>> = sig.0.iter().map(Self::settled).collect();
+                let r = sig.1.settled()?;
+                ps.map(|ps| ValueType::Fn(Box::new((ps, r))))
+            }
+            Self::System(name) => Some(ValueType::System(name.clone())),
+            Self::Network(name) => Some(ValueType::Network(name.clone())),
+            Self::Molecule(name) => Some(ValueType::Molecule(name.clone())),
+            Self::Species(ns) => Some(ValueType::Species(ns.clone())),
         }
     }
 
@@ -157,6 +177,11 @@ impl From<&ValueType> for Typing {
             ValueType::List(elem) => Self::List(Some(Box::new(Self::from(elem.as_ref())))),
             ValueType::Struct(name) => Self::Struct(name.clone()),
             ValueType::Enum(name) => Self::Enum(name.clone()),
+            ValueType::Fn(sig) => Self::Fn(Box::new((sig.0.iter().map(Self::from).collect(), Self::from(&sig.1)))),
+            ValueType::System(name) => Self::System(name.clone()),
+            ValueType::Network(name) => Self::Network(name.clone()),
+            ValueType::Molecule(name) => Self::Molecule(name.clone()),
+            ValueType::Species(ns) => Self::Species(ns.clone()),
         }
     }
 }
@@ -201,7 +226,18 @@ impl fmt::Display for Typing {
             }
             Self::List(Some(elem)) => write!(f, "List<{elem}>"),
             Self::List(None) => f.write_str("List<_>"),
-            Self::Struct(name) | Self::Enum(name) => f.write_str(name),
+            Self::Struct(name) | Self::Enum(name) | Self::System(name) | Self::Network(name) | Self::Molecule(name) => {
+                f.write_str(name)
+            }
+            Self::Species(ns) => write!(f, "{}.{}", ns.0, ns.1),
+            Self::Fn(sig) => {
+                f.write_str("fn(")?;
+                for (i, p) in sig.0.iter().enumerate() {
+                    if i > 0 { f.write_str(", ")?; }
+                    write!(f, "{p}")?;
+                }
+                write!(f, ") -> {}", sig.1)
+            }
         }
     }
 }

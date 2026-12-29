@@ -60,7 +60,21 @@ class RelationDict(TypedDict):
     op: Literal["Lt", "Le", "Gt", "Ge", "Eq", "Ne"]
     rhs: list[str | dict[str, Any]]
 
-ConstraintKind = Literal["Regime", "Assumption", "DetailedBalance", "StoichiometryUnknown"]
+ConstraintKind = Literal["Regime", "Precondition", "Assumption", "DetailedBalance", "StoichiometryUnknown"]
+
+class OracleObligationDict(TypedDict):
+    system: str
+    field: str
+    regime: str
+    unknowns: list[str]
+    bindings: dict[str, QuantityDict]
+    equations: list[str]
+    goal: RelationDict
+    assumptions: list[RelationDict]
+    kind: ConstraintKind
+    span: SpanDict
+    regime_span: SpanDict
+    function: NotRequired[str]
 
 class SystemConstraintDict(TypedDict):
     text: str
@@ -114,7 +128,7 @@ class VerificationReportDict(TypedDict):
     status: Literal["Verified", "Conditional", "Rejected"]
     diagnostics: list[DiagnosticDict]
     metrics: ErrorMetricsDict
-    obligations: list[dict[str, Any]]
+    obligations: list[OracleObligationDict]
     conservation: list[dict[str, Any]]
     diagram_wires: list[DiagramWireDict]
     system_equations: list[SystemEquationsDict]

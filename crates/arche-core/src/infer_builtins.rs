@@ -20,6 +20,11 @@ impl Inference<'_> {
         let name = function.name.as_str();
         match builtin {
             Function::Pow => self.infer_pow(expr, &args[0], &args[1]),
+            Function::Integrate
+            | Function::SolveRoot
+            | Function::LinearSolve
+            | Function::OdeStep
+            | Function::Simulate => self.solver_builtin(expr, name, builtin, args),
             Function::Push => self.invalid(
                 expr,
                 "`push` mutates a list and must be used as a statement (`push(xs, v);`)".to_owned(),

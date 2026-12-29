@@ -157,6 +157,8 @@ impl Algebra for Numeric<'_> {
         self.fail(span, reason)
     }
 
+    fn is_numeric(&self) -> bool { true }
+
     fn norm(&mut self, expr: &Expr, items: Vec<f64>) -> Outcome<f64> {
         let largest = items.iter().fold(0.0, |max: f64, item| max.max(item.abs()));
         if largest == 0.0 {

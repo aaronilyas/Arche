@@ -10,9 +10,11 @@ use crate::diagnostic::Diagnostic;
 use crate::diagram::{check_diagram, ConservationObligation, DiagramWire};
 use crate::error::ArcheError;
 use crate::eval::Halt;
+use crate::fn_contracts::check_fn_contracts;
 use crate::geometry::Geometry;
 use crate::infer::Inference;
 use crate::lowering::{obligation, standalone_obligation, system_equations};
+use crate::models::ModelRegistry;
 use crate::params::bind_params;
 use crate::regime::{violation_error, OracleObligation, SystemEquations, Verdict};
 use crate::scope::{collect_symbols, Scope};
@@ -46,28 +48,52 @@ pub struct CheckOutcome {
 
 /// Checks `program`, which must have been parsed from `source`. Imports are up to `resolver`.
 pub fn check(source: &str, program: &Program) -> CheckOutcome {
+    check_with_main_len(source, program, source.len())
+}
+
+/// Checks `program` where spans with `start.offset <= main_len` belong to the main file (others are imported).
+pub(crate) fn check_with_main_len(source: &str, program: &Program, main_len: usize) -> CheckOutcome {
     let mut outcome = CheckOutcome::default();
     let diagnostics = &mut outcome.diagnostics;
     let names = |select: fn(&Item) -> Option<&Ident>| program.items.iter().filter_map(select);
-    report_duplicates("trait", names(trait_name), diagnostics);
-    report_duplicates("field", names(field_name), diagnostics);
-    report_duplicates("system", names(system_name), diagnostics);
-    report_duplicates("diagram", names(diagram_name), diagnostics);
+    report_duplicates("trait", names(|i| match i { Item::Trait(d) => Some(&d.name), _ => None }), diagnostics);
+    report_duplicates("field", names(|i| match i { Item::Field(d) => Some(&d.name), _ => None }), diagnostics);
+    report_duplicates("system", names(|i| match i { Item::System(d) => Some(&d.name), _ => None }), diagnostics);
+    report_duplicates("diagram", names(|i| match i { Item::Diagram(d) => Some(&d.name), _ => None }), diagnostics);
     report_duplicates("function", names(function_name), diagnostics);
     report_duplicates("molecule", names(|i| match i { Item::Molecule(d) => Some(&d.name), _ => None }), diagnostics);
     report_duplicates("network", names(|i| match i { Item::Network(d) => Some(&d.name), _ => None }), diagnostics);
 
     let types = resolve_types(source, program, diagnostics);
+    let traits = resolve_traits(source, program, &types, diagnostics);
     let functions = resolve_functions(source, program, &types, diagnostics);
-    let expr_types = check_functions(source, &functions, &types, program, diagnostics);
+    let molecules = check_molecules(source, program, diagnostics, &mut outcome.obligations);
+    let mut expr_types = TypeTable::default();
+    let models = if functions.is_empty() {
+        ModelRegistry::default()
+    } else {
+        ModelRegistry::build(source, program, &traits, &types, &functions, &molecules, &mut expr_types)
+    };
+    check_functions(source, &functions, &types, &models, program, &mut expr_types, &mut outcome.diagnostics);
+    if !functions.is_empty() {
+        let snapshot = expr_types.clone();
+        let fn_ctx = Context {
+            source,
+            functions: &functions,
+            types: &types,
+            expr_types: &snapshot,
+            models: &models,
+        };
+        check_fn_contracts(fn_ctx, program, main_len, &mut expr_types, &mut outcome);
+    }
     let context = Context {
         source,
         functions: &functions,
         types: &types,
         expr_types: &expr_types,
+        models: &models,
     };
-    let traits = resolve_traits(source, program, &types, diagnostics);
-    let fields = resolve_fields(context, program, &traits, diagnostics);
+    let fields = resolve_fields(context, program, &traits, &mut outcome.diagnostics);
     let mut diagrams = BTreeSet::new();
     for item in &program.items {
         match item {
@@ -95,7 +121,6 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
         }
     }
 
-    let molecules = check_molecules(source, program, &mut outcome.diagnostics, &mut outcome.obligations);
     check_networks(context, program, &molecules, &mut outcome);
 
     // The key determines the whole diagnostic, so equal ones end up adjacent.
@@ -261,32 +286,4 @@ fn responsible_span(system: &SystemDecl, symbols: &[(&str, Span)]) -> Span {
     mentioned(true)
         .or_else(|| mentioned(false))
         .unwrap_or(system.name.span)
-}
-
-fn trait_name(item: &Item) -> Option<&Ident> {
-    match item {
-        Item::Trait(decl) => Some(&decl.name),
-        _ => None,
-    }
-}
-
-fn field_name(item: &Item) -> Option<&Ident> {
-    match item {
-        Item::Field(decl) => Some(&decl.name),
-        _ => None,
-    }
-}
-
-fn system_name(item: &Item) -> Option<&Ident> {
-    match item {
-        Item::System(decl) => Some(&decl.name),
-        _ => None,
-    }
-}
-
-fn diagram_name(item: &Item) -> Option<&Ident> {
-    match item {
-        Item::Diagram(decl) => Some(&decl.name),
-        _ => None,
-    }
 }

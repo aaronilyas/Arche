@@ -166,11 +166,18 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             Value::Struct { fields, .. } => fields.get(&field.name).cloned().ok_or_else(|| {
                 self.algebra.fail(expr.span, format!("missing field `{}`", field.name))
             }),
+            Value::System(sv) => self.eval_system_field(expr, &sv, field),
+            Value::Network(net) => self.eval_network_field(expr, &net, field),
+            Value::Molecule(mol) => self.eval_molecule_field(expr, &mol, field),
+            Value::Species(net, sp) => self.eval_species_field(expr, &net, &sp, field),
             _ => Err(self.ill_typed(expr.span)),
         }
     }
 
     pub(crate) fn struct_lit(&mut self, name: &Ident, fields: &'a [(Ident, Expr)]) -> Outcome<Value<A::Scalar>> {
+        if self.context.models.systems.contains_key(name.name.as_str()) {
+            return self.instantiate_system(&name.name, fields, name.span);
+        }
         let def = self.context.types.structs.get(&name.name);
         let mut map = BTreeMap::new();
         for (fname, fexpr) in fields {

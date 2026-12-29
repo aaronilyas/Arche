@@ -16,6 +16,13 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
         function: &'a Ident,
         args: &'a [Expr],
     ) -> Outcome<Value<A::Scalar>> {
+        if let Some(local) = self.find_local(&function.name) {
+            if matches!(local.value, Value::FnRef(_) | Value::Closure(_)) {
+                let callee = local.value.clone();
+                let vals = args.iter().map(|a| self.eval(a)).collect::<Outcome<Vec<_>>>()?;
+                return self.invoke_callable(callee, vals, expr.span);
+            }
+        }
         match lookup(&function.name) {
             Some(builtin) => self.call_builtin(expr, &function.name, builtin, args),
             None => self.call_function(expr, function, args),
@@ -29,11 +36,13 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
         method: &Ident,
         args: &'a [Expr],
     ) -> Outcome<Value<A::Scalar>> {
-        if method.name == "len" && args.is_empty() {
-            let val = self.eval(receiver)?;
-            return self.len_value(expr, &val);
+        let val = self.eval(receiver)?;
+        match val {
+            Value::System(sv) => self.eval_system_method(expr, *sv, method, args),
+            Value::Network(net) => self.eval_network_method(expr, &net, method, args),
+            other if method.name == "len" && args.is_empty() => self.len_value(expr, &other),
+            _ => Err(self.ill_typed(expr.span)),
         }
-        Err(self.ill_typed(expr.span))
     }
 
     fn call_function(
@@ -107,6 +116,11 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
                 let (a, b) = (self.tensor(&args[0])?, self.tensor(&args[1])?);
                 cross(&mut self.algebra, expr, &a, &b).map(Value::Tensor)
             }
+            Function::Integrate => self.eval_integrate(expr, args),
+            Function::SolveRoot => self.eval_solve_root(expr, args),
+            Function::LinearSolve => self.eval_linear_solve(expr, args),
+            Function::OdeStep => self.eval_ode_step(expr, args),
+            Function::Simulate => self.eval_simulate_builtin(expr, args),
             Function::Push => Err(self.ill_typed(expr.span)),
         }
     }

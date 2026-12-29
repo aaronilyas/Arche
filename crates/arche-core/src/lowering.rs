@@ -175,6 +175,7 @@ pub fn standalone_obligation<'a>(
         kind: constraint.kind,
         span: system.name.span,
         regime_span: constraint.span,
+        function: None,
     })
 }
 
@@ -196,6 +197,7 @@ pub fn obligation(
         kind: constraint.kind,
         span: system.span,
         regime_span: constraint.span,
+        function: None,
     }
 }
 

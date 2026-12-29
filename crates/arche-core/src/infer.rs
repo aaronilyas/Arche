@@ -7,6 +7,7 @@ use crate::declarations::unresolved;
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::geometry::Geometry;
+pub use crate::infer_closure::ReturnMode;
 pub use crate::infer_ops::{literal_number, static_rational_exp};
 use crate::quantity::resolve_unit_scale;
 use crate::scope::Scope;
@@ -23,7 +24,7 @@ pub struct Inference<'a> {
     pub scope: &'a Scope,
     pub geometry: Geometry,
     pub report_undeclared: bool,
-    pub returns: Option<Typing>,
+    pub returns: Option<ReturnMode<'a>>,
     pub in_loop: bool,
     pub diagnostics: &'a mut Vec<Diagnostic>,
     pub type_table: Option<&'a mut TypeTable>,
@@ -83,6 +84,7 @@ impl Inference<'_> {
                 ty
             }
             (ExprKind::Block(block), exp) => self.value_block_expected(block, exp),
+            (ExprKind::Closure(cl), exp) => self.closure(expr, cl, exp),
             _ => self.infer(expr),
         };
         self.record_raw(expr.span, &ty);
@@ -124,7 +126,9 @@ impl Inference<'_> {
             ExprKind::Binary { op, lhs, rhs } => self.binary_op(expr, *op, lhs, rhs),
             ExprKind::Pow { base, exponent } => self.infer_pow(expr, base, exponent),
             ExprKind::Call { function, args } => self.call(expr, function, args),
+            ExprKind::CallExpr(ce) => self.call_expr(expr, &ce.callee, &ce.args),
             ExprKind::MethodCall(mc) => self.method_call(expr, &mc.receiver, &mc.method, &mc.args),
+            ExprKind::Closure(cl) => self.closure(expr, cl, None),
             ExprKind::Compare { op, lhs, rhs } => {
                 self.comparison(*op, lhs, rhs);
                 Typing::Bool
@@ -194,7 +198,12 @@ impl Inference<'_> {
             | Typing::List(_)
             | Typing::Struct(_)
             | Typing::Enum(_) => equality,
-            Typing::Tensor(..) => false,
+            Typing::Tensor(..)
+            | Typing::Fn(_)
+            | Typing::System(_)
+            | Typing::Network(_)
+            | Typing::Molecule(_)
+            | Typing::Species(_) => false,
         };
         if !ok {
             self.conflict(op.symbol(), &Typing::scalar(None), &ty, lhs.span);
@@ -246,9 +255,15 @@ impl Inference<'_> {
         if let Some(constant) = constants::lookup(name) {
             return Typing::scalar(Some(constant.dimension));
         }
+        if let Some(sig) = self.context.functions.get(name) {
+            let ps = sig.params.iter().map(|t| Typing::from(t.as_ref())).collect();
+            return Typing::Fn(Box::new((ps, Typing::from(sig.returns.as_ref()))));
+        }
+        if self.context.models.systems.contains_key(name) { return Typing::System(name.to_owned()); }
+        if self.context.models.networks.contains_key(name) { return Typing::Network(name.to_owned()); }
+        if self.context.models.molecules.contains_key(name) { return Typing::Molecule(name.to_owned()); }
         if self.report_undeclared {
-            let error = unresolved(name, "quantity");
-            self.diagnostics.push(Diagnostic::new(error, span));
+            self.diagnostics.push(Diagnostic::new(unresolved(name, "quantity"), span));
         }
         Typing::Unknown
     }

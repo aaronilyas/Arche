@@ -114,20 +114,7 @@ impl Inference<'_> {
                         );
                     }
                 }
-                StmtKind::Return(value) => {
-                    let expected = self.returns.clone();
-                    let found = self.within(scope).infer_expected(value, expected.as_ref());
-                    match &expected {
-                        None => self.report(
-                            statement.span,
-                            "`return` is only possible as a statement of a function, not within an expression",
-                        ),
-                        Some(exp) if exp.unify(&found).is_none() => {
-                            self.conflict("return", exp, &found, value.span);
-                        }
-                        Some(_) => {}
-                    }
-                }
+                StmtKind::Return(value) => self.check_return(statement.span, value, scope),
             }
         }
     }
@@ -273,7 +260,7 @@ impl Inference<'_> {
             scope,
             geometry: self.geometry,
             report_undeclared: self.report_undeclared,
-            returns: self.returns.clone(),
+            returns: self.returns.as_mut().map(|r| r.reborrow()),
             in_loop: self.in_loop,
             diagnostics: self.diagnostics,
             type_table: self.type_table.as_deref_mut(),

@@ -161,11 +161,18 @@ impl Inference<'_> {
                     None => self.invalid(expr, format!("struct `{name}` has no field `{}`", field.name)),
                 }
             }
+            Typing::System(name) => self.system_field(expr, &name, field),
+            Typing::Network(name) => self.network_field(expr, &name, field),
+            Typing::Molecule(name) => self.species_field(expr, &name, false, field),
+            Typing::Species(ns) => self.species_field(expr, &format!("{}.{}", ns.0, ns.1), true, field),
             other => self.invalid(expr, format!("{other} has no field `{}`", field.name)),
         }
     }
 
     pub fn struct_lit(&mut self, expr: &Expr, name: &Ident, fields: &[(Ident, Expr)]) -> Typing {
+        if self.context.models.systems.contains_key(name.name.as_str()) {
+            return self.system_lit(expr, name, fields);
+        }
         let Some(def) = self.context.types.structs.get(&name.name) else {
             let error = unresolved(&name.name, "struct");
             self.diagnostics.push(Diagnostic::new(error, name.span));
@@ -246,6 +253,11 @@ impl Inference<'_> {
         args: &[Expr],
     ) -> Typing {
         let recv_ty = self.infer(receiver);
+        match recv_ty {
+            Typing::System(name) => return self.system_method(expr, &name, method, args),
+            Typing::Network(name) => return self.network_method(expr, &name, method, args),
+            _ => {}
+        }
         match method.name.as_str() {
             "len" => {
                 if !args.is_empty() {

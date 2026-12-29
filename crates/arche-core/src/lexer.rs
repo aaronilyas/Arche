@@ -93,6 +93,8 @@ pub(crate) enum TokenKind {
     AndAnd,
     #[token("||")]
     OrOr,
+    #[token("|")]
+    Pipe,
     #[token("!")]
     Bang,
     /// `# ...` or `/* ... */`: reported once by `tokenize` and dropped, never seen by the parser.

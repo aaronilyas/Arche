@@ -115,20 +115,30 @@ impl Scope {
     }
 }
 
-/// Appends every unbound quantity mentioned in `expr` to `out`, in source order.
+/// Appends every unbound quantity mentioned in `expr` to `out`, in source order (skips call targets).
 pub fn collect_symbols<'a>(expr: &'a Expr, out: &mut Vec<(&'a str, Span)>) {
-    collect(expr, &mut Vec::new(), out);
+    collect(expr, &mut Vec::new(), false, out);
 }
 
-fn collect<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, out: &mut Vec<(&'a str, Span)>) {
+/// Appends every unbound symbol in `expr` including local callables invoked via `f(x)`, for closure capture.
+pub fn collect_captured_symbols<'a>(expr: &'a Expr, out: &mut Vec<(&'a str, Span)>) {
+    collect(expr, &mut Vec::new(), true, out);
+}
+
+fn collect<'a>(
+    expr: &'a Expr,
+    bound: &mut Vec<&'a str>,
+    include_callees: bool,
+    out: &mut Vec<(&'a str, Span)>,
+) {
     match &expr.kind {
         ExprKind::Literal { .. } | ExprKind::Bool(_) => {}
         ExprKind::Symbol(name) if bound.contains(&name.as_str()) => {}
         ExprKind::Symbol(name) => out.push((name, expr.span)),
         ExprKind::Neg(inner)
         | ExprKind::Not(inner)
-        | ExprKind::TupleIndex { base: inner, .. } => collect(inner, bound, out),
-        ExprKind::Field(f) => collect(&f.base, bound, out),
+        | ExprKind::TupleIndex { base: inner, .. } => collect(inner, bound, include_callees, out),
+        ExprKind::Field(f) => collect(&f.base, bound, include_callees, out),
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Pow {
             base: lhs,
@@ -140,115 +150,107 @@ fn collect<'a>(expr: &'a Expr, bound: &mut Vec<&'a str>, out: &mut Vec<(&'a str,
             base: lhs,
             index: rhs,
         } => {
-            collect(lhs, bound, out);
-            collect(rhs, bound, out);
+            collect(lhs, bound, include_callees, out);
+            collect(rhs, bound, include_callees, out);
         }
-        ExprKind::Call { args: items, .. }
-        | ExprKind::Vector(items)
-        | ExprKind::Tuple(items) => {
-            items.iter().for_each(|item| collect(item, bound, out));
+        ExprKind::Call { function, args } => {
+            if include_callees && !bound.contains(&function.name.as_str()) {
+                out.push((&function.name, function.span));
+            }
+            args.iter().for_each(|i| collect(i, bound, include_callees, out));
+        }
+        ExprKind::Vector(items) | ExprKind::Tuple(items) => {
+            items.iter().for_each(|i| collect(i, bound, include_callees, out));
         }
         ExprKind::EnumVariant(ev) => {
-            ev.args.iter().for_each(|item| collect(item, bound, out));
+            ev.args.iter().for_each(|i| collect(i, bound, include_callees, out));
+        }
+        ExprKind::CallExpr(ce) => {
+            collect(&ce.callee, bound, include_callees, out);
+            ce.args.iter().for_each(|a| collect(a, bound, include_callees, out));
+        }
+        ExprKind::Closure(cl) => {
+            let outer = bound.len();
+            for p in &cl.params { bound.push(&p.name.name); }
+            collect(&cl.body, bound, include_callees, out);
+            bound.truncate(outer);
         }
         ExprKind::MethodCall(mc) => {
-            collect(&mc.receiver, bound, out);
-            mc.args.iter().for_each(|arg| collect(arg, bound, out));
+            collect(&mc.receiver, bound, include_callees, out);
+            mc.args.iter().for_each(|a| collect(a, bound, include_callees, out));
         }
         ExprKind::StructLit(sl) => {
-            sl.fields.iter().for_each(|(_, v)| collect(v, bound, out));
+            sl.fields.iter().for_each(|(_, v)| collect(v, bound, include_callees, out));
         }
-        ExprKind::If(branches) => collect_branches(branches, bound, out),
+        ExprKind::If(branches) => collect_branches(branches, bound, include_callees, out),
         ExprKind::Match(m) => {
-            collect(&m.scrutinee, bound, out);
-            collect_arms(&m.arms, bound, out);
+            collect(&m.scrutinee, bound, include_callees, out);
+            collect_arms(&m.arms, bound, include_callees, out);
         }
-        ExprKind::Block(block) => collect_block(block, bound, out),
+        ExprKind::Block(block) => collect_block(block, bound, include_callees, out),
     }
 }
 
-fn collect_branches<'a>(
-    branches: &'a Branches,
-    bound: &mut Vec<&'a str>,
-    out: &mut Vec<(&'a str, Span)>,
-) {
-    collect(&branches.condition, bound, out);
-    for block in branches.blocks() {
-        collect_block(block, bound, out);
-    }
+fn collect_branches<'a>(b: &'a Branches, bound: &mut Vec<&'a str>, callees: bool, out: &mut Vec<(&'a str, Span)>) {
+    collect(&b.condition, bound, callees, out);
+    for block in b.blocks() { collect_block(block, bound, callees, out); }
 }
 
-fn collect_arms<'a>(arms: &'a [MatchArm], bound: &mut Vec<&'a str>, out: &mut Vec<(&'a str, Span)>) {
+fn collect_arms<'a>(arms: &'a [MatchArm], bound: &mut Vec<&'a str>, callees: bool, out: &mut Vec<(&'a str, Span)>) {
     for arm in arms {
         let outer = bound.len();
         match &arm.pattern {
             Pattern::Ident(id) => bound.push(&id.name),
             Pattern::EnumVariant { bindings, .. } => {
-                for b in bindings {
-                    if b.name != "_" {
-                        bound.push(&b.name);
-                    }
-                }
+                for b in bindings { if b.name != "_" { bound.push(&b.name); } }
             }
             Pattern::Wildcard | Pattern::Int(_) | Pattern::Bool(_) => {}
         }
-        collect(&arm.body, bound, out);
+        collect(&arm.body, bound, callees, out);
         bound.truncate(outer);
     }
 }
 
-fn collect_block<'a>(block: &'a Block, bound: &mut Vec<&'a str>, out: &mut Vec<(&'a str, Span)>) {
+fn collect_block<'a>(block: &'a Block, bound: &mut Vec<&'a str>, callees: bool, out: &mut Vec<(&'a str, Span)>) {
     let outer = bound.len();
     for statement in &block.statements {
         match &statement.kind {
             StmtKind::Let { target, value, .. } => {
-                collect(value, bound, out);
+                collect(value, bound, callees, out);
                 match target {
                     LetTarget::Ident(id) => bound.push(&id.name),
-                    LetTarget::Tuple(ids) => {
-                        for id in ids {
-                            bound.push(&id.name);
-                        }
-                    }
+                    LetTarget::Tuple(ids) => ids.iter().for_each(|id| bound.push(&id.name)),
                 }
             }
             StmtKind::Assign { target, value, .. } => {
-                if let AssignTarget::Index { index, .. } = target {
-                    collect(index, bound, out);
-                }
-                collect(value, bound, out);
+                if let AssignTarget::Index { index, .. } = target { collect(index, bound, callees, out); }
+                collect(value, bound, callees, out);
             }
-            StmtKind::Return(value) | StmtKind::Expr(value) => collect(value, bound, out),
-            StmtKind::If(branches) => collect_branches(branches, bound, out),
+            StmtKind::Return(value) | StmtKind::Expr(value) => collect(value, bound, callees, out),
+            StmtKind::If(branches) => collect_branches(branches, bound, callees, out),
             StmtKind::While { condition, body } => {
-                collect(condition, bound, out);
-                collect_block(body, bound, out);
+                collect(condition, bound, callees, out);
+                collect_block(body, bound, callees, out);
             }
-            StmtKind::For {
-                counter,
-                source,
-                body,
-            } => {
+            StmtKind::For { counter, source, body } => {
                 match source {
                     ForSource::Range { start, end } => {
-                        collect(start, bound, out);
-                        collect(end, bound, out);
+                        collect(start, bound, callees, out);
+                        collect(end, bound, callees, out);
                     }
-                    ForSource::Iterable(expr) => collect(expr, bound, out),
+                    ForSource::Iterable(expr) => collect(expr, bound, callees, out),
                 }
                 bound.push(&counter.name);
-                collect_block(body, bound, out);
+                collect_block(body, bound, callees, out);
                 bound.pop();
             }
             StmtKind::Match { scrutinee, arms } => {
-                collect(scrutinee, bound, out);
-                collect_arms(arms, bound, out);
+                collect(scrutinee, bound, callees, out);
+                collect_arms(arms, bound, callees, out);
             }
             StmtKind::Break | StmtKind::Continue => {}
         }
     }
-    if let Some(tail) = &block.tail {
-        collect(tail, bound, out);
-    }
+    if let Some(tail) = &block.tail { collect(tail, bound, callees, out); }
     bound.truncate(outer);
 }

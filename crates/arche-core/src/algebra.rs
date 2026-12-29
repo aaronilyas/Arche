@@ -19,6 +19,22 @@ pub struct Tensor<S> {
     pub items: Vec<S>,
 }
 
+/// Captured closure value referencing its AST node by `Span` in `ModelRegistry::closures`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosureVal<S> {
+    pub span: Span,
+    pub param_tys: Vec<Option<ValueType>>,
+    pub ret_ty: Option<ValueType>,
+    pub captures: Vec<(String, Value<S>, Option<ValueType>)>,
+}
+
+/// Instantiated `system` value carrying its runtime parameter/state bindings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemVal<S> {
+    pub name: String,
+    pub bindings: BTreeMap<String, Value<S>>,
+}
+
 /// Any runtime or symbolic value handled by the interpreter.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value<S> {
@@ -41,6 +57,12 @@ pub enum Value<S> {
         variant: String,
         fields: Vec<Value<S>>,
     },
+    FnRef(String),
+    Closure(Box<ClosureVal<S>>),
+    System(Box<SystemVal<S>>),
+    Network(String),
+    Molecule(String),
+    Species(String, String),
 }
 
 impl<S> Value<S> {
@@ -48,11 +70,19 @@ impl<S> Value<S> {
     pub fn step_size(&self) -> usize {
         match self {
             Self::Tensor(t) => t.items.len().max(1),
-            Self::Bool(_) | Self::Int(_) | Self::Rat(_) => 1,
+            Self::Bool(_)
+            | Self::Int(_)
+            | Self::Rat(_)
+            | Self::FnRef(_)
+            | Self::Network(_)
+            | Self::Molecule(_)
+            | Self::Species(..) => 1,
             Self::Complex(_, _) => 2,
             Self::Tuple(xs) | Self::List { items: xs, .. } => xs.len().max(1),
             Self::Struct { fields, .. } => fields.len().max(1),
             Self::Enum { fields, .. } => fields.len().max(1),
+            Self::Closure(cv) => cv.captures.len().max(1),
+            Self::System(sv) => sv.bindings.len().max(1),
         }
     }
 }
@@ -113,6 +143,7 @@ pub trait Algebra {
     fn recover(&mut self, expr: &Expr, geometry: Geometry) -> Outcome<Value<Self::Scalar>>;
     fn fail(&self, span: Span, reason: String) -> Halt;
     fn exhausted(&self, span: Span, reason: String) -> Halt;
+    fn is_numeric(&self) -> bool { false }
 
     fn norm(&mut self, expr: &Expr, items: Vec<Self::Scalar>) -> Outcome<Self::Scalar> {
         let squares = items.iter().map(|item| (item, item));

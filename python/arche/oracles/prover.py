@@ -10,7 +10,8 @@ from typing import Any, NamedTuple
 from sympy import Expr, Rational
 
 from arche.oracles.elimination import Inconsistent, eliminate
-from arche.oracles.postfix import Env, evaluate, is_opaque
+from arche.oracles.fn_contract_sat import check_fn_contract_sat
+from arche.oracles.postfix import Env, Undefined, evaluate, is_opaque
 from arche.oracles.signs import Undecided, constant, nonzero, positive, vanishes
 from arche.oracles.terms import difference, number
 
@@ -35,14 +36,26 @@ class Outcome(NamedTuple):
 
 def prove(request: dict[str, Any]) -> Outcome:
     """Proves or refutes the goal; whatever goes wrong on the way leaves it undecided."""
+    env: Env = {}
+    exact = False
     try:
         exact = bool(request.get("exact", False))
+        fn_contract = bool(request.get("fn_contract", False))
         env = {name: number(value) for name, value in request["bindings"].items()}
         unused = eliminate(request["assumptions"], env, exact=exact)
-        return _judge(request["goal"], env, unused, exact=exact)
+        outcome = _judge(request["goal"], env, unused, exact=exact)
+        if not fn_contract or outcome.passed or outcome.residual is not None:
+            return outcome
+        return Outcome(*check_fn_contract_sat(request["goal"], request["assumptions"], env, exact=exact))
     except Inconsistent as error:
         return Outcome(False, None, f"inconsistent assumptions: {error}")
+    except Undefined as error:
+        if request.get("fn_contract", False):
+            return Outcome(False, None, f"refuted: {error}")
+        return Outcome(False, None, f"undecided: {error}")
     except Undecided as error:
+        if request.get("fn_contract", False):
+            return Outcome(*check_fn_contract_sat(request["goal"], request["assumptions"], env, exact=exact))
         return Outcome(False, None, f"undecided: {error}")
     except Exception as error:  # including RecursionError and MemoryError
         return Outcome(False, None, f"undecided: SymPy failed with {type(error).__name__}")

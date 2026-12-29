@@ -4,6 +4,7 @@
 use crate::ast::{FieldDecl, Ident, Item, Program, QuantityDecl, UnitExpr};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
+use crate::models::FieldScope;
 use crate::quantity::resolve_unit;
 use crate::regime::{violation_error, ValidityEnvelope, Verdict};
 use crate::scope::{Binding, Scope};
@@ -151,12 +152,14 @@ fn declare<'a>(
     declared
 }
 
-fn compose(
-    context: Context,
+/// Composes a field's trait and local quantity declarations into a `FieldScope` without evaluating regimes.
+pub(crate) fn compose_field_scope(
+    source: &str,
     decl: &FieldDecl,
     traits: &Traits,
+    types: &TypeDefs,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Field {
+) -> FieldScope {
     let mut scope = Scope {
         complete: true,
         ..Scope::default()
@@ -170,13 +173,23 @@ fn compose(
             add(&mut scope, quantity, reference.span, diagnostics);
         }
     }
-    for quantity in declare(context.source, &decl.quantities, context.types, diagnostics) {
+    for quantity in declare(source, &decl.quantities, types, diagnostics) {
         add(&mut scope, &quantity, quantity.0.span, diagnostics);
     }
-
     let envelope = ValidityEnvelope {
         constraints: decl.regimes.clone(),
     };
+    FieldScope { scope, envelope }
+}
+
+fn compose(
+    context: Context,
+    decl: &FieldDecl,
+    traits: &Traits,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Field {
+    let FieldScope { scope, envelope } =
+        compose_field_scope(context.source, decl, traits, context.types, diagnostics);
     let mut regime_errors = Vec::new();
     let mut decided_errors = BTreeSet::new();
     for (index, (constraint, verdict)) in envelope.evaluate(context, &scope).enumerate() {

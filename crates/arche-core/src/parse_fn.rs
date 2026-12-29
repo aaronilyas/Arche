@@ -37,13 +37,43 @@ impl Parser<'_> {
         }
         self.expect(TokenKind::Arrow, "`->` and a return type")?;
         let returns = self.type_expr()?;
-        let body = self.block()?;
+        let (field, mut contracts) = self.fn_header_contracts()?;
+        let body = self.fn_block(&mut contracts)?;
         Ok(FnDecl {
             name,
             params,
             returns,
+            field,
+            contracts,
             body,
             span: self.span_from(start),
+        })
+    }
+
+    fn fn_block(&mut self, contracts: &mut Vec<crate::ast::Constraint>) -> Parsed<Block> {
+        self.nested(|p| {
+            let start = p.expect(TokenKind::LBrace, "`{`")?.span;
+            p.fn_body_leading_contracts(contracts)?;
+            let mut statements = Vec::new();
+            let mut tail = None;
+            let prev = p.struct_lit_allowed;
+            p.struct_lit_allowed = true;
+            while tail.is_none() && !p.at(TokenKind::RBrace) {
+                match p.step(&mut statements) {
+                    Ok(t) => tail = t.map(Box::new),
+                    Err(e) => {
+                        p.struct_lit_allowed = prev;
+                        return Err(e);
+                    }
+                }
+            }
+            p.struct_lit_allowed = prev;
+            p.expect(TokenKind::RBrace, "`}`")?;
+            Ok(Block {
+                statements,
+                tail,
+                span: p.span_from(start),
+            })
         })
     }
 

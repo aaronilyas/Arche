@@ -71,9 +71,12 @@ pub struct OracleObligation {
     /// Whether this obligation comes from a hard `regime:` law or an `assume:` idealization.
     #[serde(default)]
     pub kind: ConstraintKind,
-    /// The system's name.
+    /// The system's (or function's) name span.
     pub span: Span,
     pub regime_span: Span,
+    /// Present when this obligation originates from a `fn` contract (`requires:`/`assume:`/`in Field`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
 }
 
 /// A `regime:` or `assume:` clause of a system's field in machine form, whatever its static verdict.
@@ -235,6 +238,7 @@ pub fn violation_error(
     let text = constraint.span.slice(source).to_owned();
     match constraint.kind {
         ConstraintKind::Regime
+        | ConstraintKind::Precondition
         | ConstraintKind::DetailedBalance
         | ConstraintKind::StoichiometryUnknown => ArcheError::RegimeViolated {
             regime: text,

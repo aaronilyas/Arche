@@ -17,6 +17,11 @@ pub(crate) const DIMLESS: Typing = Typing::scalar(Some(Dimension::DIMENSIONLESS)
 
 impl Inference<'_> {
     pub fn call(&mut self, expr: &Expr, function: &Ident, args: &[Expr]) -> Typing {
+        if let Some(sym) = self.scope.symbols.get(&function.name) {
+            if let Some(ty @ ValueType::Fn(_)) = &sym.ty {
+                return self.call_fn_typing(expr, &function.name, Typing::from(ty), args);
+            }
+        }
         if let Some(builtin) = lookup(&function.name) {
             let (min, max) = builtin.arity_range();
             if args.len() < min || args.len() > max {

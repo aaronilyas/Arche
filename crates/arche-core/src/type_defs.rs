@@ -40,11 +40,14 @@ impl ResolvedEnum {
     }
 }
 
-/// All user-defined `struct` and `enum` types visible in a program; first definitions win.
+/// All user-defined `struct`/`enum` types plus declared `system`/`network`/`molecule` names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TypeDefs {
     pub structs: BTreeMap<String, ResolvedStruct>,
     pub enums: BTreeMap<String, ResolvedEnum>,
+    pub systems: BTreeSet<String>,
+    pub networks: BTreeSet<String>,
+    pub molecules: BTreeSet<String>,
 }
 
 const RESERVED_TYPES: &[&str] = &["bool", "int", "rat", "complex", "List", "list"];
@@ -79,6 +82,9 @@ pub fn resolve_types(
                     });
                 }
             }
+            Item::System(d) => { defs.systems.insert(d.name.name.clone()); }
+            Item::Network(d) => { defs.networks.insert(d.name.name.clone()); }
+            Item::Molecule(d) => { defs.molecules.insert(d.name.name.clone()); }
             _ => {}
         }
     }
@@ -105,6 +111,9 @@ pub fn resolve_types(
                     defs.enums.insert(d.name.name.clone(), resolved);
                 }
             }
+            Item::System(d) => { defs.systems.insert(d.name.name.clone()); }
+            Item::Network(d) => { defs.networks.insert(d.name.name.clone()); }
+            Item::Molecule(d) => { defs.molecules.insert(d.name.name.clone()); }
             _ => {}
         }
     }

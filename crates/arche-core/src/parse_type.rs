@@ -21,6 +21,9 @@ impl Parser<'_> {
         if token.kind == TokenKind::LParen && self.paren_has_comma() {
             return self.tuple_type();
         }
+        if self.at_word("fn") && self.next_is(TokenKind::LParen) {
+            return self.fn_type();
+        }
         if token.kind == TokenKind::Ident && self.next_is(TokenKind::Lt) {
             if let Some(length) = name.strip_prefix("vec") {
                 return self.tensor_type(length, false);
@@ -84,6 +87,25 @@ impl Parser<'_> {
             }
         }
         false
+    }
+
+    fn fn_type(&mut self) -> Parsed<TypeExpr> {
+        self.nested(|p| {
+            let start = p.bump().span;
+            p.bump(); // `(`
+            let mut params = Vec::new();
+            while !p.at(TokenKind::RParen) && !p.at(TokenKind::Eof) {
+                params.push(p.type_expr()?);
+                if !p.eat(TokenKind::Comma) {
+                    break;
+                }
+            }
+            p.expect(TokenKind::RParen, "`,` or `)` in `fn(...)` type")?;
+            p.expect(TokenKind::Arrow, "`->` and return type in `fn(...)` type")?;
+            let returns = Box::new(p.type_expr()?);
+            let span = p.span_from(start);
+            Ok(TypeExpr { kind: TypeKind::Fn { params, returns }, span })
+        })
     }
 
     fn tuple_type(&mut self) -> Parsed<TypeExpr> {

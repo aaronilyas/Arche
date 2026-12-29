@@ -50,6 +50,10 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             Value::Complex(_, _) => ValueType::Complex(Default::default()),
             Value::Struct { name, .. } => ValueType::Struct(name.clone()),
             Value::Enum { name, .. } => ValueType::Enum(name.clone()),
+            Value::System(sv) => ValueType::System(sv.name.clone()),
+            Value::Network(n) => ValueType::Network(n.clone()),
+            Value::Molecule(m) => ValueType::Molecule(m.clone()),
+            Value::Species(n, s) => ValueType::Species(Box::new((n.clone(), s.clone()))),
             Value::List { elem_ty, items } => {
                 let et = elem_ty
                     .clone()
@@ -59,7 +63,7 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             Value::Tuple(items) => ValueType::Tuple(
                 items.iter().map(|i| self.shallow_value_type(i)).collect::<Option<Vec<_>>>()?,
             ),
-            Value::Tensor(_) => return None,
+            Value::Tensor(_) | Value::FnRef(_) | Value::Closure(_) => return None,
         })
     }
 

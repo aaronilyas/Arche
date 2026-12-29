@@ -262,6 +262,7 @@ fn unknown_valence_obligation(mol: &MoleculeDecl, atom: &AtomDecl, info: Element
         kind: ConstraintKind::StoichiometryUnknown,
         span: mol.name.span,
         regime_span: atom.span,
+        function: None,
     }
 }
 

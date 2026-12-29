@@ -2,12 +2,15 @@
 //! Inputs: `&str` source, entry name, `RuntimeValue`s by parameter name, search roots; output: `RunOutcome`.
 
 use crate::algebra::Value;
-use crate::checker::check;
-use crate::declarations::unresolved;
+use crate::checker::check_with_main_len;
+use crate::chem_valence::check_molecules;
+use crate::declarations::{resolve_traits, unresolved};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::eval::Halt;
+use crate::fn_contracts::check_fn_contracts;
 use crate::interp::Interpreter;
+use crate::models::ModelRegistry;
 use crate::numeric::Numeric;
 use crate::resolver::{resolve, Resolved};
 use crate::runtime_conv::{convert_input, tag};
@@ -15,6 +18,7 @@ use crate::runtime_value::RuntimeValue;
 use crate::signature::{check_functions, resolve_functions, Context, Signature};
 use crate::span::{Position, Span};
 use crate::type_defs::{resolve_types, TypeDefs};
+use crate::type_table::TypeTable;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -74,17 +78,26 @@ fn execute(
     inputs: &BTreeMap<String, RuntimeValue>,
     max_steps: Option<usize>,
 ) -> Result<RuntimeValue, Vec<Diagnostic>> {
-    let Resolved { source, program, diagnostics, .. } = resolved;
+    let Resolved { source, program, diagnostics, map } = resolved;
     if !diagnostics.is_empty() {
         return Err(diagnostics.clone());
     }
-    let errors = check(source, program).diagnostics;
+    let errors = check_with_main_len(source, program, map.main_len()).diagnostics;
     if !errors.is_empty() {
         return Err(errors);
     }
     let types = resolve_types(source, program, &mut Vec::new());
+    let traits = resolve_traits(source, program, &types, &mut Vec::new());
     let functions = resolve_functions(source, program, &types, &mut Vec::new());
-    let expr_types = check_functions(source, &functions, &types, program, &mut Vec::new());
+    let molecules = check_molecules(source, program, &mut Vec::new(), &mut Vec::new());
+    let mut expr_types = TypeTable::default();
+    let models = ModelRegistry::build(source, program, &traits, &types, &functions, &molecules, &mut expr_types);
+    check_functions(source, &functions, &types, &models, program, &mut expr_types, &mut Vec::new());
+    {
+        let snapshot = expr_types.clone();
+        let fn_ctx = Context { source, functions: &functions, types: &types, expr_types: &snapshot, models: &models };
+        check_fn_contracts(fn_ctx, program, map.main_len(), &mut expr_types, &mut Default::default());
+    }
     let Some(signature) = functions.get(entry) else {
         let start = Position::START;
         let error = unresolved(entry, "function");
@@ -96,6 +109,7 @@ fn execute(
         functions: &functions,
         types: &types,
         expr_types: &expr_types,
+        models: &models,
     };
     let mut interpreter = Interpreter::new(context, Numeric { source }, signature.geometry);
     if let Some(limit) = max_steps {

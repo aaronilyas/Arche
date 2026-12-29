@@ -69,7 +69,9 @@ fn verify_batch(
     let roots = search_roots(py, search_paths)?;
     let batch: serde_json::Result<String> = py.detach(|| {
         let reports = parallel::map_ordered(&sources, |s| report_json(s, &roots));
-        let mut joined = String::from("[");
+        let total_len: usize = reports.iter().filter_map(|r| r.as_ref().ok().map(String::len)).sum();
+        let mut joined = String::with_capacity(total_len + reports.len() + 2);
+        joined.push('[');
         for (index, report) in reports.into_iter().enumerate() {
             if index > 0 {
                 joined.push(',');

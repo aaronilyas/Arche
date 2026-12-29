@@ -7,9 +7,10 @@ pub use crate::ast_chem::{
     SpeciesDef, SpeciesIR, StoichTerm,
 };
 pub use crate::ast_lang::{
-    AssignTarget, Block, Branches, EnumDecl, EnumVariantDecl, EnumVariantExpr, FieldExpr, FnDecl,
-    FnParam, ForSource, ImportDecl, LetTarget, MatchArm, MatchExpr, MethodCallExpr, Pattern, Stmt,
-    StmtKind, StructDecl, StructField, StructLitExpr, TypeExpr, TypeKind,
+    AssignTarget, Block, Branches, CallExprNode, ClosureExpr, ClosureParam, EnumDecl,
+    EnumVariantDecl, EnumVariantExpr, FieldExpr, FnDecl, FnParam, ForSource, ImportDecl, LetTarget,
+    MatchArm, MatchExpr, MethodCallExpr, Pattern, Stmt, StmtKind, StructDecl, StructField,
+    StructLitExpr, TypeExpr, TypeKind,
 };
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
@@ -148,12 +149,13 @@ pub struct Equation {
     pub span: Span,
 }
 
-/// Distinguishes hard physical regime laws (`regime:`), modeling idealizations (`assume:`),
-/// Wegscheider detailed-balance obligations, and undecided stoichiometry/valence rules.
+/// Distinguishes hard physical regime laws (`regime:`), function preconditions (`requires:`),
+/// modeling idealizations (`assume:`), detailed-balance obligations, and undecided stoichiometry rules.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConstraintKind {
     #[default]
     Regime,
+    Precondition,
     Assumption,
     DetailedBalance,
     StoichiometryUnknown,
@@ -227,7 +229,9 @@ pub enum ExprKind {
     Binary { op: BinaryOp, lhs: Box<Expr>, rhs: Box<Expr> },
     Pow { base: Box<Expr>, exponent: Box<Expr> },
     Call { function: Ident, args: Vec<Expr> },
+    CallExpr(Box<CallExprNode>),
     MethodCall(Box<MethodCallExpr>),
+    Closure(Box<ClosureExpr>),
     Bool(bool),
     Not(Box<Expr>),
     Compare { op: CmpOp, lhs: Box<Expr>, rhs: Box<Expr> },

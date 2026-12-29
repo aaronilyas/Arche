@@ -28,11 +28,11 @@ impl Parser<'_> {
         for ahead in 0.. {
             match self.peek_at(ahead).kind {
                 TokenKind::OrOr if depth == 0 => return true,
+                TokenKind::Semi | TokenKind::LBrace if depth == 0 => return false,
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
                 TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace if depth > 0 => {
                     depth -= 1;
                 }
-                TokenKind::Semi if depth == 0 => return false,
                 TokenKind::RBrace | TokenKind::Eof => return false,
                 _ => {}
             }
@@ -57,7 +57,7 @@ impl Parser<'_> {
         }
         let complete = matches!(
             self.peek().kind,
-            TokenKind::Semi | TokenKind::AndAnd | TokenKind::RBrace
+            TokenKind::Semi | TokenKind::AndAnd | TokenKind::RBrace | TokenKind::LBrace
         );
         if complete && may_be_condition(&expr) {
             flatten(expr, kind, constraints);
