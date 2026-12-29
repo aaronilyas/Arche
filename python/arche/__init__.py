@@ -28,8 +28,11 @@ from arche.env import (
     StateObservation,
     StateStepResult,
 )
+from arche.goals import extract_goals, format_goals_text
 from arche.library import load
 from arche.oracles.sympy_oracle import Certificate
+from arche.repl import ArcheRpcServer, RpcConfig, dispatch_rpc_request
+from arche.repl_client import ArcheRpcClient, ArcheRpcError, rpc_call
 from arche.scoring import (
     ErrorSignal,
     SpanPenalty,
@@ -47,6 +50,9 @@ if TYPE_CHECKING:
 __version__: str = version()
 
 __all__ = [
+    "ArcheRpcClient",
+    "ArcheRpcError",
+    "ArcheRpcServer",
     "Certificate",
     "Certification",
     "CodeObservation",
@@ -60,6 +66,7 @@ __all__ = [
     "ErrorSignal",
     "NextStateEnv",
     "ReplayBuffer",
+    "RpcConfig",
     "Scenario",
     "SpanPenalty",
     "StateObservation",
@@ -75,8 +82,12 @@ __all__ = [
     "certify_against_spec_batch",
     "certify_batch",
     "compile_system",
+    "dispatch_rpc_request",
+    "extract_goals",
+    "format_goals_text",
     "load",
     "project_spans_to_tokens",
+    "rpc_call",
     "run",
     "score_verification",
     "verify",

@@ -9,21 +9,14 @@ from typing import Any
 
 from arche._native import verify, verify_against_spec, verify_against_spec_batch, verify_batch
 from arche.certification import (
-    Certification,
-    SearchPaths,
-    certify,
-    certify_against_spec,
-    certify_against_spec_batch,
-    certify_batch,
+    Certification, SearchPaths, certify, certify_against_spec, certify_against_spec_batch, certify_batch,
 )
 from arche.env.code_contract import (
-    TaskContract,
-    apply_contract_penalty,
-    check_task_contract_diagnostics,
-    extract_task_contract,
+    TaskContract, apply_contract_penalty, check_task_contract_diagnostics, extract_task_contract,
     format_contract_violations,
 )
 from arche.env.curriculum import CurriculumGenerator, Scenario
+from arche.goals import extract_goals
 from arche.scoring import ErrorSignal, score_verification
 
 __all__ = ["CodeObservation", "CodeStepResult", "CodeRepairEnv", "TaskContract"]
@@ -31,7 +24,7 @@ __all__ = ["CodeObservation", "CodeStepResult", "CodeRepairEnv", "TaskContract"]
 
 @dataclass(frozen=True)
 class CodeObservation:
-    """Current `.arc` program state along with its static/oracle verification report and `ErrorSignal`."""
+    """Current `.arc` program state along with its static/oracle verification report, goals, and `ErrorSignal`."""
 
     source: str
     step_index: int
@@ -39,6 +32,8 @@ class CodeObservation:
     report: dict[str, Any]
     error_signal: ErrorSignal
     diagnostics: tuple[dict[str, Any], ...]
+    goals: dict[str, Any] | None = None
+    counterexamples: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -150,11 +145,7 @@ class CodeRepairEnv:
         self._step_index += 1
         paths = self.search_paths if search_paths is None else search_paths
         obs, certified, violations = self._evaluate(
-            source_action,
-            step_index=self._step_index,
-            certify_oracles=certify_oracles,
-            search_paths=paths,
-            enforce_contract=True,
+            source_action, step_index=self._step_index, certify_oracles=certify_oracles, search_paths=paths, enforce_contract=True
         )
         self._current_obs = obs
         return self._pack_result(obs, certified=certified, prev_reward=prev_reward, violations=violations)
@@ -244,12 +235,10 @@ class CodeRepairEnv:
 
         if cert is not None:
             raw_signal = score_verification(
-                merged_report,
-                cert.certificates,
+                merged_report, cert.certificates,
                 conservation_certificates=cert.conservation_certificates,
                 consistency_certificates=cert.consistency_certificates,
-                threshold=self.threshold,
-                weights=self.weights,
+                threshold=self.threshold, weights=self.weights,
             )
             certified: bool | None = cert.passed and not violations
         else:
@@ -257,6 +246,7 @@ class CodeRepairEnv:
             certified = None
 
         signal = apply_contract_penalty(raw_signal, violations, threshold=self.threshold)
+        goals = extract_goals(merged_report, cert, threshold=self.threshold, weights=self.weights)
         obs = CodeObservation(
             source=source,
             step_index=step_index,
@@ -264,6 +254,8 @@ class CodeRepairEnv:
             report=merged_report,
             error_signal=signal,
             diagnostics=tuple(merged_report.get("diagnostics", ())),
+            goals=goals,
+            counterexamples=tuple(goals["counterexamples"]),
         )
         return obs, certified, violations
 
@@ -275,12 +267,17 @@ class CodeRepairEnv:
         prev_reward: float | None,
         violations: tuple[str, ...] = (),
     ) -> CodeStepResult:
-        signal = obs.error_signal
-        solved = (not violations) and signal.total_error == 0.0 and (certified is not False)
+        signal, goals = obs.error_signal, obs.goals
+        goals_solved = goals is None or (
+            not goals["derive_goals"] and not goals["obligations"] and goals["status"] == "solved"
+        )
+        solved = (not violations) and signal.total_error == 0.0 and (certified is not False) and goals_solved
         done = solved or obs.step_index >= self.max_steps
         info: dict[str, Any] = {
             "status": obs.report.get("status"),
             "diagnostics": obs.diagnostics,
+            "goals": goals,
+            "counterexamples": obs.counterexamples,
             "span_penalties": signal.span_penalties,
             "breakdown": dict(signal.breakdown),
             "total_error": signal.total_error,
