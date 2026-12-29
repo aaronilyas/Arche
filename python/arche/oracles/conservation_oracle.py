@@ -178,6 +178,12 @@ def _check_group_feasibility(
     return (True, 0.0) if res.success else (False, 1.0)
 
 
+def _dim_key(dim: Any) -> Any:
+    if isinstance(dim, list):
+        return tuple(tuple(e) if isinstance(e, list) else e for e in dim)
+    return str(dim)
+
+
 def discharge_conservation(
     conservation_obligations: Sequence[Mapping[str, Any]],
     *,
@@ -199,8 +205,7 @@ def discharge_conservation(
     ports_by_diagram: dict[str, set[str]] = defaultdict(set)
     for ob in conservation_obligations:
         diagram, dim = str(ob.get("diagram", "")), ob.get("dimension")
-        dim_key = tuple(dim) if isinstance(dim, list) else str(dim)
-        groups[(diagram, dim_key)].append(ob)
+        groups[(diagram, _dim_key(dim))].append(ob)
         ports_by_diagram[diagram].update((*ob.get("inflows", ()), *ob.get("outflows", ())))
 
     bindings_by_diagram = {
@@ -217,8 +222,7 @@ def discharge_conservation(
     for ob in conservation_obligations:
         diagram, node = str(ob.get("diagram", "")), str(ob.get("node", ""))
         inflows, outflows = tuple(ob.get("inflows", ())), tuple(ob.get("outflows", ()))
-        dim = ob.get("dimension")
-        dim_key = tuple(dim) if isinstance(dim, list) else str(dim)
+        dim_key = _dim_key(ob.get("dimension"))
         resolved, conflicts = bindings_by_diagram[diagram]
         certs.append(
             _judge_balance(

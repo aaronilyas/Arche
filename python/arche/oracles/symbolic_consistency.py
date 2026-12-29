@@ -6,7 +6,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sympy import Abs, Add, I, S, cos, exp, expand, fraction, log, sin, sqrt, tan, tanh, together
+from sympy import (
+    Abs, Add, I, Max, Min, S, acos, asin, atan, atan2, ceiling, cos, cosh, exp, expand, floor,
+    fraction, log, sin, sinh, sqrt, tan, tanh, together,
+)
 
 from arche.oracles.elimination import Inconsistent, eliminate
 from arche.oracles.numeric_eval import instruction_parts, render_code
@@ -15,7 +18,13 @@ from arche.oracles.signs import Undecided, constant, nonzero
 from arche.oracles.sympy_oracle import Certificate
 from arche.oracles.terms import difference, number, quantity
 
-_RAW_FUNCTIONS = {"exp": exp, "ln": log, "sin": sin, "cos": cos, "tan": tan, "tanh": tanh, "abs": Abs, "sqrt": sqrt}
+_RAW_FUNCTIONS = {
+    "exp": exp, "ln": log, "log10": lambda x: log(x, 10), "log2": lambda x: log(x, 2),
+    "sin": sin, "cos": cos, "tan": tan, "asin": asin, "acos": acos, "atan": atan,
+    "sinh": sinh, "cosh": cosh, "tanh": tanh, "abs": Abs, "sqrt": sqrt,
+    "floor": floor, "ceil": ceiling,
+}
+_RAW_BINARY = {"atan2": atan2, "min": Min, "max": Max, "pow": lambda a, b: a**b}
 _DERIVATIVES = frozenset({"ddt", "grad", "div", "curl", "laplacian"})
 
 
@@ -63,6 +72,9 @@ def _eval_raw_sympy(code: Sequence[Any], env: Mapping[str, Any]) -> Any | None:
                 key = f"{operand}({render_code(code[start:index])})"
                 term = env.get(key)
                 stack.append((start, term.value if term is not None else quantity(key).value))
+            elif operand in _RAW_BINARY:
+                start, left = stack.pop()
+                stack.append((start, _RAW_BINARY[operand](left, expr)))
             elif operand in _RAW_FUNCTIONS:
                 stack.append((start, _RAW_FUNCTIONS[operand](expr)))
             else:

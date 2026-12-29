@@ -4,14 +4,14 @@
 use crate::ast::{BinaryOp, CmpOp, Expr, ExprKind};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
-use crate::quantity::resolve_unit;
+use crate::infer::static_rational_exp;
+use crate::quantity::resolve_unit_scale;
 use serde::{Deserialize, Serialize};
 
-/// One step of a stack machine; operands are pushed left to right. Postfix code is flat, so neither
-/// serialising nor evaluating it recurses, however deeply the expression is nested.
+/// One step of a stack machine; operands are pushed left to right.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Instruction {
-    /// Pushes a finite number. A literal with a unit becomes its number times the unit's SI scale.
+    /// Pushes a finite number. A literal with a unit becomes its SI-converted value.
     Number(f64),
     /// Pushes a quantity in SI base units.
     Quantity(String),
@@ -20,13 +20,13 @@ pub enum Instruction {
     Sub,
     Mul,
     Div,
+    Mod,
     /// Raises the top of the stack to an integer power.
     Pow(i8),
-    /// Applies a built-in one-argument function or differential operator to the top of the stack.
+    /// Applies a built-in function or differential operator to the top 1 or 2 stack items.
     Call(String),
 }
 
-/// `lhs op rhs`; an equation has the operator `Eq`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Relation {
     pub lhs: Vec<Instruction>,
@@ -35,8 +35,6 @@ pub struct Relation {
 }
 
 impl Relation {
-    /// Lowers a comparison parsed from `source`. Fails only on units that type inference rejects, and on
-    /// expressions that `symbolic::Reducer` has not reduced to scalar arithmetic.
     pub fn lower(source: &str, lhs: &Expr, op: CmpOp, rhs: &Expr) -> Result<Self, Vec<Diagnostic>> {
         Ok(Self {
             lhs: lower(source, lhs)?,
@@ -45,7 +43,6 @@ impl Relation {
         })
     }
 
-    /// Lowers the definition `name = value`.
     pub fn define(source: &str, name: &str, value: &Expr) -> Result<Self, Vec<Diagnostic>> {
         Ok(Self {
             lhs: vec![Instruction::Quantity(name.to_owned())],
@@ -63,12 +60,18 @@ fn lower(source: &str, expr: &Expr) -> Result<Vec<Instruction>, Vec<Diagnostic>>
 
 fn push(source: &str, expr: &Expr, code: &mut Vec<Instruction>) -> Result<(), Vec<Diagnostic>> {
     match &expr.kind {
-        ExprKind::Literal { value, unit } => {
-            code.push(Instruction::Number(*value));
+        ExprKind::Literal { value, unit, .. } => {
             if let Some(unit) = unit {
-                // Kept apart from the number, as their product may be out of floating-point range.
-                code.push(Instruction::Number(resolve_unit(source, unit)?.value));
-                code.push(Instruction::Mul);
+                let scale = resolve_unit_scale(source, unit)?;
+                if scale.is_affine() {
+                    code.push(Instruction::Number(scale.to_si(*value)));
+                } else {
+                    code.push(Instruction::Number(*value));
+                    code.push(Instruction::Number(scale.scale));
+                    code.push(Instruction::Mul);
+                }
+            } else {
+                code.push(Instruction::Number(*value));
             }
         }
         ExprKind::Symbol(name) => code.push(Instruction::Quantity(name.clone())),
@@ -84,11 +87,17 @@ fn push(source: &str, expr: &Expr, code: &mut Vec<Instruction>) -> Result<(), Ve
                 BinaryOp::Sub => Instruction::Sub,
                 BinaryOp::Mul => Instruction::Mul,
                 BinaryOp::Div => Instruction::Div,
+                BinaryOp::Mod => Instruction::Mod,
             });
         }
         ExprKind::Pow { base, exponent } => {
             push(source, base, code)?;
-            code.push(Instruction::Pow(*exponent));
+            if let Some(n) = static_rational_exp(exponent).and_then(|r| r.as_int()) {
+                code.push(Instruction::Pow(n));
+            } else {
+                push(source, exponent, code)?;
+                code.push(Instruction::Call("pow".to_owned()));
+            }
         }
         ExprKind::Call { function, args } => {
             for arg in args {

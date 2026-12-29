@@ -3,7 +3,6 @@ Inputs: `Code` from `prepare`, `Mapping[str, value]` environment, `Ops`; outputs
 
 from __future__ import annotations
 
-import math
 import operator
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -13,10 +12,12 @@ import numpy as np
 
 from arche.oracles.numeric_eval import instruction_parts, render_code
 from arche.sim.spatial import OPERATORS, SpatialClosure
+from arche.sim.torch_ops import build_torch_ops
 
 # Two values within this relative difference count as equal, as in the static checker (`eval.rs`).
 TOLERANCE = 1e-12
 _NOISE = 4.0 * float(np.finfo(float).eps)
+_BINARY_CALLS = frozenset({"atan2", "min", "max", "pow"})
 
 
 class Applied(NamedTuple):
@@ -56,8 +57,10 @@ class Ops:
 
     constant: Callable[[float], Any]
     functions: Mapping[str, Callable[[Any], Any]]
+    binary_functions: Mapping[str, Callable[[Any, Any], Any]]
     mul: Callable[[Any, Any], Any]
     divide: Callable[[Any, Any], Any]
+    mod: Callable[[Any, Any], Any]
     power: Callable[[Any, int], Any]
     # The largest magnitude among a result and the sizes of its operands.
     size: Callable[..., Any]
@@ -74,14 +77,35 @@ def _numpy_power(base: Any, exp: int) -> Any:
     return np.divide(np.float64(1.0), base ** (-exp)) if exp < 0 else base**exp
 
 
+def _numpy_mod(left: Any, right: Any) -> Any:
+    safe_r = np.where(right == 0, 1.0, right)
+    return np.where(right == 0, np.nan, np.fmod(left, safe_r))
+
+
+def _numpy_pow2(base: Any, exp: Any) -> Any:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.power(base, exp)
+
+
+def _numpy_round(x: Any) -> Any:
+    frac, whole = np.modf(x)
+    return np.where(np.abs(frac) >= 0.5, whole + np.where(x > 0.0, 1.0, -1.0), whole)
+
+
 NUMPY = Ops(
     constant=np.float64,
     functions={
-        "exp": np.exp, "ln": np.log, "sin": np.sin, "cos": np.cos,
-        "tan": np.tan, "tanh": np.tanh, "abs": np.abs, "sqrt": np.sqrt,
+        "exp": np.exp, "ln": np.log, "log10": np.log10, "log2": np.log2,
+        "sin": np.sin, "cos": np.cos, "tan": np.tan, "asin": np.arcsin, "acos": np.arccos,
+        "atan": np.arctan, "sinh": np.sinh, "cosh": np.cosh, "tanh": np.tanh,
+        "abs": np.abs, "sqrt": np.sqrt, "floor": np.floor, "ceil": np.ceil, "round": _numpy_round,
+    },
+    binary_functions={
+        "atan2": np.arctan2, "min": np.minimum, "max": np.maximum, "pow": _numpy_pow2,
     },
     mul=operator.mul,
     divide=np.divide,
+    mod=_numpy_mod,
     power=_numpy_power,
     size=_numpy_size,
 )
@@ -89,69 +113,7 @@ NUMPY = Ops(
 
 def torch_ops() -> Ops:
     """PyTorch operations; outside their finite domain they return NaN with exact zero gradient."""
-    import torch
-
-    def tensor(x: float) -> Any:
-        return torch.tensor(x, dtype=torch.float64)
-
-    def guarded(
-        function: Callable[[Any], Any], domain: Callable[[Any], Any], fallback: float = 0.0
-    ) -> Callable[[Any], Any]:
-        def apply(x: Any) -> Any:
-            with torch.no_grad():
-                inside = domain(x)
-            return torch.where(inside, function(torch.where(inside, x, fallback)), torch.nan)
-
-        return apply
-
-    def mul(left: Any, right: Any) -> Any:
-        with torch.no_grad():
-            ok = torch.isfinite(left) & torch.isfinite(right)
-            ok = ok & torch.isfinite(torch.where(ok, left, 0.0) * torch.where(ok, right, 0.0))
-        return torch.where(ok, torch.where(ok, left, 0.0) * torch.where(ok, right, 0.0), torch.nan)
-
-    def divide(left: Any, right: Any) -> Any:
-        with torch.no_grad():
-            ok = torch.isfinite(left) & torch.isfinite(right) & (right != 0)
-            sl, sr = torch.where(ok, left, 0.0), torch.where(ok, right, 1.0)
-            q = sl / sr
-            ok = ok & torch.isfinite(q) & torch.isfinite(1.0 / sr) & torch.isfinite(q / sr)
-        return torch.where(ok, torch.where(ok, left, 0.0) / torch.where(ok, right, 1.0), torch.nan)
-
-    def power(base: Any, exp: int) -> Any:
-        if exp == 0:
-            return torch.ones_like(base)
-        if exp == 1:
-            return base
-        fallback = 1.0 if exp < 0 else 0.0
-        with torch.no_grad():
-            ok = torch.isfinite(base) if exp > 0 else (torch.isfinite(base) & (base != 0))
-            sb = torch.where(ok, base, fallback)
-            ok = ok & torch.isfinite(sb**exp) & torch.isfinite(exp * (sb ** (exp - 1)))
-        return torch.where(ok, torch.where(ok, base, fallback) ** exp, torch.nan)
-
-    def tan_domain(x: Any) -> Any:
-        min_cos = math.sqrt(torch.finfo(x.dtype).tiny) * 2.0
-        return torch.isfinite(x) & (torch.cos(torch.where(torch.isfinite(x), x, 0.0)).abs() > min_cos)
-
-    return Ops(
-        constant=tensor,
-        functions={
-            "exp": guarded(torch.exp, lambda x: torch.isfinite(x) & (x <= math.log(torch.finfo(x.dtype).max) - 1e-6)),
-            "sin": guarded(torch.sin, torch.isfinite),
-            "cos": guarded(torch.cos, torch.isfinite),
-            "tan": guarded(torch.tan, tan_domain),
-            "tanh": guarded(torch.tanh, torch.isfinite),
-            "abs": guarded(torch.abs, torch.isfinite),
-            "ln": guarded(torch.log, lambda x: torch.isfinite(x) & (x > torch.finfo(x.dtype).tiny), 1.0),
-            # The gradient at zero is infinite, so it is cut off there while the value stays zero.
-            "sqrt": lambda x: torch.where(x == 0, 0.0, guarded(torch.sqrt, lambda y: torch.isfinite(y) & (y > 0), 1.0)(x)),
-        },
-        mul=mul,
-        divide=divide,
-        power=power,
-        size=lambda *_: 0.0,
-    )
+    return build_torch_ops(Ops)
 
 
 def prepare(code: Sequence[Any]) -> Code:
@@ -166,7 +128,7 @@ def prepare(code: Sequence[Any]) -> Code:
             argument = code[starts[-1] : index]
             names = frozenset(q for k, q in map(instruction_parts, argument) if k == "Quantity")
             kind, operand = "Apply", Applied(operand, f"{operand}({render_code(argument)})", names)
-        elif kind in ("Add", "Sub", "Mul", "Div"):
+        elif kind in ("Add", "Sub", "Mul", "Div", "Mod") or (kind == "Call" and operand in _BINARY_CALLS):
             starts.pop()
         prepared.append((kind, operand))
     return tuple(prepared)
@@ -195,6 +157,10 @@ def evaluate(code: Code, env: Mapping[str, Any], ops: Ops, closure: SpatialClosu
                 )
                 found = Value(result, ops.size(result), odd=out_odd)
             stack.append(found or Missing(frozenset((operand.term,))))
+        elif kind == "Call" and operand in _BINARY_CALLS:
+            right, left = stack.pop(), stack.pop()
+            missing = [side.names for side in (left, right) if isinstance(side, Missing)]
+            stack.append(Missing(frozenset().union(*missing)) if missing else _binary_call(operand, left, right, ops))
         elif kind in ("Neg", "Pow", "Call"):
             argument = stack.pop()
             stack.append(argument if isinstance(argument, Missing) else _unary(kind, operand, argument, ops))
@@ -259,6 +225,15 @@ def _unary(kind: str, operand: Any, x: Value, ops: Ops) -> Value:
     return Value(result, ops.size(result))
 
 
+def _binary_call(name: str, left: Value, right: Value, ops: Ops) -> Value:
+    if left.slope is not None or right.slope is not None:
+        raise Nonlinear(name)
+    if name not in ops.binary_functions:
+        raise ValueError(f"unsupported function `{name}`")
+    value = ops.binary_functions[name](left.value, right.value)
+    return Value(value, ops.size(value))
+
+
 def _binary(kind: str, left: Value, right: Value, ops: Ops) -> Value:
     if kind in ("Add", "Sub"):
         negative = kind == "Sub"
@@ -268,6 +243,11 @@ def _binary(kind: str, left: Value, right: Value, ops: Ops) -> Value:
             added = -right.slope if negative else right.slope
             slope = added if slope is None else slope + added
         return Value(value, ops.size(value, left.size, right.size), slope, left.odd or right.odd)
+    if kind == "Mod":
+        if left.slope is not None or right.slope is not None:
+            raise Nonlinear(kind)
+        value = ops.mod(left.value, right.value)
+        return Value(value, ops.size(value, left.size, right.size))
     if right.slope is not None and (kind == "Div" or left.slope is not None):
         raise Nonlinear(kind)
     odd = left.odd != right.odd

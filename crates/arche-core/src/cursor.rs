@@ -30,6 +30,8 @@ pub(crate) struct Parser<'s> {
     pub nodes: usize,
     /// How many expressions are being parsed, each inside a block of the previous one.
     pub expressions: usize,
+    /// Whether `Ident { ... }` is allowed to parse as a struct literal (disabled in `if`/`while`/`match` headers).
+    pub struct_lit_allowed: bool,
     pub diagnostics: Vec<Diagnostic>,
     last_error: Option<usize>,
 }
@@ -46,60 +48,46 @@ impl<'s> Parser<'s> {
             depth: 0,
             nodes: 0,
             expressions: 0,
+            struct_lit_allowed: true,
             diagnostics: lexed.diagnostics,
             last_error: None,
         }
     }
 
     /// Returns the token `ahead` places after the current one; end-of-input repeats forever.
+    #[inline(always)]
     pub fn peek_at(&self, ahead: usize) -> Token {
-        let token = self.tokens.get(self.pos.saturating_add(ahead));
-        token.copied().unwrap_or(self.eof)
+        match self.tokens.get(self.pos.saturating_add(ahead)) {
+            Some(&token) => token,
+            None => self.eof,
+        }
     }
 
-    pub fn peek(&self) -> Token {
-        self.peek_at(0)
-    }
-
-    pub fn at(&self, kind: TokenKind) -> bool {
-        self.peek().kind == kind
-    }
-
-    pub fn next_is(&self, kind: TokenKind) -> bool {
-        self.peek_at(1).kind == kind
-    }
-
-    /// Number of tokens consumed so far.
-    pub const fn position(&self) -> usize {
-        self.pos
-    }
-
-    /// The most recently consumed token.
-    pub fn previous(&self) -> Option<Token> {
-        self.previous_at(1)
-    }
-
-    /// The token consumed `behind` places before the current one.
+    #[inline(always)]
+    pub fn peek(&self) -> Token { self.peek_at(0) }
+    #[inline(always)]
+    pub fn at(&self, kind: TokenKind) -> bool { self.peek().kind == kind }
+    #[inline(always)]
+    pub fn next_is(&self, kind: TokenKind) -> bool { self.peek_at(1).kind == kind }
+    pub const fn position(&self) -> usize { self.pos }
+    pub fn previous(&self) -> Option<Token> { self.previous_at(1) }
     pub fn previous_at(&self, behind: usize) -> Option<Token> {
         self.tokens.get(self.pos.checked_sub(behind)?).copied()
     }
-
-    /// Returns the span from `start` to the end of the last consumed token.
     pub fn span_from(&self, start: Span) -> Span {
         self.previous().map_or(start, |token| start.to(token.span))
     }
+    #[inline(always)]
+    pub fn text(&self, token: Token) -> &'s str { token.span.slice(self.source) }
+    #[inline(always)]
+    pub fn slice(&self, span: Span) -> &'s str { span.slice(self.source) }
 
-    pub fn text(&self, token: Token) -> &'s str {
-        token.span.slice(self.source)
-    }
-
-    pub fn slice(&self, span: Span) -> &'s str {
-        span.slice(self.source)
-    }
-
+    #[inline(always)]
     pub fn bump(&mut self) -> Token {
         let token = self.peek();
-        self.pos = (self.pos + 1).min(self.tokens.len());
+        if self.pos < self.tokens.len() {
+            self.pos += 1;
+        }
         token
     }
 
@@ -213,22 +201,42 @@ impl<'s> Parser<'s> {
         result
     }
 
-    pub fn at_item_keyword(&self) -> bool {
-        use TokenKind::{Diagram, Field, System, Trait};
-        matches!(self.peek().kind, Trait | Field | System | Diagram)
+    /// Runs `parse` with struct literals disabled (e.g. inside `if`/`while`/`match` headers).
+    pub fn without_struct_lit<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = self.struct_lit_allowed;
+        self.struct_lit_allowed = false;
+        let out = parse(self);
+        self.struct_lit_allowed = prev;
+        out
+    }
+
+    /// Runs `parse` with struct literals re-enabled (e.g. inside `(...)`, `[...]`, `{...}`).
+    pub fn with_struct_lit<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = self.struct_lit_allowed;
+        self.struct_lit_allowed = true;
+        let out = parse(self);
+        self.struct_lit_allowed = prev;
+        out
     }
 
     /// Whether an item starts here. `field: V/m` does not count: that is a reserved word misused as a name.
     pub fn at_item_start(&self) -> bool {
-        use TokenKind::{ColonColon, Eof, Ident, LBrace, LParen, Semi};
-        let (next, third) = (self.peek_at(1).kind, self.peek_at(2).kind);
-        // `import`, `fn`, `molecule`, and `network` are contextual keywords.
-        (self.at_item_keyword() && matches!(next, Ident | LBrace | Eof))
-            || (next == Ident && third == LParen && self.at_word("fn"))
-            || (next == Ident && matches!(third, ColonColon | Semi) && self.at_word("import"))
-            || (next == Ident
-                && matches!(third, LBrace | Eof)
-                && (self.at_word("molecule") || self.at_word("network")))
+        use TokenKind::{ColonColon, Diagram, Eof, Field, Ident, LBrace, LParen, Semi, System, Trait};
+        let tok = self.peek();
+        if matches!(tok.kind, Trait | Field | System | Diagram) {
+            return matches!(self.peek_at(1).kind, Ident | LBrace | Eof);
+        }
+        if tok.kind != Ident || self.peek_at(1).kind != Ident {
+            return false;
+        }
+        match self.text(tok) {
+            "fn" => self.peek_at(2).kind == LParen,
+            "import" => matches!(self.peek_at(2).kind, ColonColon | Semi),
+            "struct" | "enum" | "molecule" | "network" => {
+                matches!(self.peek_at(2).kind, LBrace | Eof)
+            }
+            _ => false,
+        }
     }
 
     /// Whether the current item cannot continue: `}`, a new item, or end of input.

@@ -1,14 +1,13 @@
-//! Typing of blocks, statements, and `if`: scoping, mutability, loop bounds, and return types.
+//! Typing of blocks, `if`, `while`, `for`, `let`, `break`/`continue`, and `return`.
 //! Inputs: `&Block`, `&Stmt`, `&Expr`; outputs: `Typing` of block values and pushed `Diagnostic`s.
 
-use crate::ast::{Block, Branches, Expr, ExprKind, Ident, Stmt, StmtKind, TypeExpr};
-use crate::declarations::unresolved;
+use crate::ast::{Block, Branches, Expr, ExprKind, ForSource, Ident, LetTarget, Stmt, StmtKind, TypeExpr};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::infer::{literal_number, Inference};
 use crate::scope::{Scope, Symbol};
 use crate::span::Span;
-use crate::types::{Typing, ValueType};
+use crate::types::{Shape, Typing, ValueType};
 use crate::units::Dimension;
 
 /// Most steps a run may take: a step is a statement, a loop iteration, a call, or a computed component.
@@ -17,12 +16,11 @@ pub const MAX_STEPS: usize = 10_000_000;
 const NUMBER: Typing = Typing::scalar(Some(Dimension::DIMENSIONLESS));
 
 impl Inference<'_> {
-    /// The type of a block that must have a value; `Unknown` if every path returns instead.
-    pub fn value_block(&mut self, block: &Block) -> Typing {
+    pub fn value_block_expected(&mut self, block: &Block, expected: Option<&Typing>) -> Typing {
         let mut scope = self.scope.clone();
         self.statements(&block.statements, &mut scope);
         if let Some(tail) = &block.tail {
-            return self.within(&scope).tail(tail);
+            return self.within(&scope).tail(tail, expected);
         }
         if !block.diverges() {
             let reason = "this block can end without a value; end it with an expression";
@@ -31,8 +29,7 @@ impl Inference<'_> {
         Typing::Unknown
     }
 
-    /// Checks a block that is only run for its effects, with `scope` as its own copy of the variables.
-    fn effect_block(&mut self, block: &Block, mut scope: Scope) {
+    pub fn effect_block(&mut self, block: &Block, mut scope: Scope) {
         self.statements(&block.statements, &mut scope);
         if let Some(tail) = &block.tail {
             self.within(&scope).infer(tail);
@@ -40,77 +37,93 @@ impl Inference<'_> {
         }
     }
 
-    /// Types `if`; a value requires both branches to agree.
-    pub fn conditional(&mut self, expr: &Expr, branches: &Branches) -> Typing {
+    pub fn conditional_expected(
+        &mut self,
+        expr: &Expr,
+        branches: &Branches,
+        expected: Option<&Typing>,
+    ) -> Typing {
         self.condition("if", &branches.condition);
-        let expected = self.value_block(&branches.then);
+        let then_ty = self.value_block_expected(&branches.then, expected);
         let Some(otherwise) = &branches.otherwise else {
             return self.invalid(expr, "an `if` with a value needs an `else`".to_owned());
         };
-        let found = self.value_block(otherwise);
-        expected.unify(found).unwrap_or_else(|| {
-            let tail = otherwise.tail.as_ref();
-            let span = tail.map_or(otherwise.span, |tail| tail.span);
-            self.conflict("if branches", expected, found, span);
+        let else_ty = self.value_block_expected(otherwise, expected);
+        let unified = then_ty.unify(&else_ty).unwrap_or_else(|| {
+            let span = otherwise.tail.as_ref().map_or(otherwise.span, |t| t.span);
+            self.conflict("if branches", &then_ty, &else_ty, span);
             Typing::Unknown
-        })
+        });
+        self.record_raw(expr.span, &unified);
+        if let Some(vt) = unified.settled_concrete() {
+            self.concretize_block(&branches.then, &vt);
+            self.concretize_block(otherwise, &vt);
+            self.record_type(expr.span, vt);
+        }
+        unified
     }
 
-    /// The value of a block, in which an `if` may still return.
-    fn tail(&mut self, expr: &Expr) -> Typing {
-        match &expr.kind {
-            ExprKind::If(branches) => self.conditional(expr, branches),
-            _ => self.infer(expr),
+    fn tail(&mut self, expr: &Expr, expected: Option<&Typing>) -> Typing {
+        let ty = match &expr.kind {
+            ExprKind::If(branches) => self.conditional_expected(expr, branches, expected),
+            ExprKind::Match(m) => self.match_expr(expr, &m.scrutinee, &m.arms, expected),
+            _ => return self.infer_expected(expr, expected),
+        };
+        self.record_raw(expr.span, &ty);
+        if let Some(vt) = expected.and_then(Typing::settled_concrete) {
+            self.concretize(expr, &vt);
         }
+        ty
     }
 
     fn statements(&mut self, statements: &[Stmt], scope: &mut Scope) {
         for statement in statements {
             match &statement.kind {
-                StmtKind::Let {
-                    name,
-                    mutable,
-                    ty,
-                    value,
-                } => {
-                    let symbol = self.binding(name, ty.as_ref(), value, scope);
-                    if *mutable {
-                        scope.mutable.insert(name.name.clone());
-                    } else {
-                        scope.mutable.remove(&name.name);
-                    }
-                    scope.symbols.insert(name.name.clone(), symbol);
+                StmtKind::Let { target, mutable, ty, value } => {
+                    self.let_stmt(target, *mutable, ty.as_ref(), value, scope);
                 }
-                StmtKind::Assign { name, value } => self.assignment(name, value, scope),
+                StmtKind::Assign { target, op, value } => {
+                    self.assignment(statement.span, target, *op, value, scope);
+                }
                 StmtKind::If(branches) => {
                     self.within(scope).condition("if", &branches.condition);
                     for block in branches.blocks() {
                         self.effect_block(block, scope.clone());
                     }
                 }
-                StmtKind::For {
-                    counter,
-                    start,
-                    end,
-                    body,
-                } => {
-                    self.range(statement.span, start, end, scope);
-                    let mut inner = scope.clone();
-                    let ty = ValueType::Scalar(Dimension::DIMENSIONLESS);
-                    let symbol = Symbol::variable(Some(ty), counter.span);
-                    inner.symbols.insert(counter.name.clone(), symbol);
-                    inner.mutable.remove(&counter.name);
-                    self.effect_block(body, inner);
+                StmtKind::While { condition, body } => {
+                    self.within(scope).condition("while", condition);
+                    let prev = self.in_loop;
+                    self.in_loop = true;
+                    self.effect_block(body, scope.clone());
+                    self.in_loop = prev;
+                }
+                StmtKind::For { counter, source, body } => {
+                    self.for_stmt(statement.span, counter, source, body, scope);
+                }
+                StmtKind::Match { scrutinee, arms } => {
+                    let target = self.within(scope).infer(scrutinee);
+                    self.within(scope).check_match_arms(scrutinee, scrutinee, &target, arms, false, None);
+                }
+                StmtKind::Expr(expr) => self.effect_stmt(expr, scope),
+                StmtKind::Break | StmtKind::Continue => {
+                    if !self.in_loop {
+                        self.report(
+                            statement.span,
+                            "`break` and `continue` are only allowed inside a loop",
+                        );
+                    }
                 }
                 StmtKind::Return(value) => {
-                    let found = self.within(scope).infer(value);
-                    match self.returns {
+                    let expected = self.returns.clone();
+                    let found = self.within(scope).infer_expected(value, expected.as_ref());
+                    match &expected {
                         None => self.report(
                             statement.span,
                             "`return` is only possible as a statement of a function, not within an expression",
                         ),
-                        Some(expected) if expected.unify(found).is_none() => {
-                            self.conflict("return", expected, found, value.span);
+                        Some(exp) if exp.unify(&found).is_none() => {
+                            self.conflict("return", exp, &found, value.span);
                         }
                         Some(_) => {}
                     }
@@ -119,80 +132,155 @@ impl Inference<'_> {
         }
     }
 
-    fn binding(
+    fn let_stmt(
         &mut self,
-        name: &Ident,
+        target: &LetTarget,
+        mutable: bool,
         annotation: Option<&TypeExpr>,
         value: &Expr,
-        scope: &Scope,
-    ) -> Symbol {
-        let found = self.within(scope).infer(value);
-        let ty = match annotation {
-            None => found.settled(),
-            Some(annotation) => {
-                let ty = ValueType::resolve(self.context.source, annotation, self.diagnostics);
-                let expected = Typing::from(ty);
-                if expected.unify(found).is_none() {
-                    let operation = format!("let {}", name.name);
-                    self.conflict(&operation, expected, found, value.span);
+        scope: &mut Scope,
+    ) {
+        let declared = annotation.and_then(|a| {
+            ValueType::resolve(self.context.source, a, self.context.types, self.diagnostics)
+        });
+        let expected_typing = declared.as_ref().map(Typing::from);
+        let found = self.within(scope).infer_expected(value, expected_typing.as_ref());
+        if let Some(exp) = &expected_typing {
+            if exp.unify(&found).is_none() {
+                self.conflict("let", exp, &found, value.span);
+            }
+        }
+        let resolved = declared.or_else(|| found.settled());
+        if let Some(vt) = &resolved {
+            self.concretize(value, vt);
+        }
+        match target {
+            LetTarget::Ident(name) => {
+                if resolved.is_none() && matches!(found, Typing::List(None)) {
+                    self.report(
+                        name.span,
+                        "cannot infer element type of empty `[]`; add a type annotation such as `: List<int>`",
+                    );
                 }
-                ty
+                if let Some(vt) = &resolved {
+                    self.record_type(name.span, vt.clone());
+                }
+                if mutable {
+                    scope.mutable.insert(name.name.clone());
+                } else {
+                    scope.mutable.remove(&name.name);
+                }
+                scope.symbols.insert(name.name.clone(), Symbol::variable(resolved, name.span));
             }
-        };
-        Symbol::variable(ty, name.span)
+            LetTarget::Tuple(names) => {
+                let elem_tys: Vec<Option<ValueType>> = match &resolved {
+                    Some(ValueType::Tuple(elems)) if elems.len() == names.len() => {
+                        elems.iter().cloned().map(Some).collect()
+                    }
+                    Some(ValueType::Tuple(elems)) => {
+                        self.report(value.span, &format!("cannot destructure tuple of length {} into {} variables", elems.len(), names.len()));
+                        vec![None; names.len()]
+                    }
+                    Some(other) => {
+                        self.conflict("let tuple", &Typing::Tuple(vec![]), &Typing::from(other), value.span);
+                        vec![None; names.len()]
+                    }
+                    None => match &found {
+                        Typing::Tuple(elems) if elems.len() == names.len() => elems
+                            .iter()
+                            .zip(names)
+                            .map(|(ty, name)| {
+                                if matches!(ty, Typing::List(None)) {
+                                    self.report(name.span, "cannot infer element type of empty `[]`; add a type annotation");
+                                }
+                                ty.settled()
+                            })
+                            .collect(),
+                        Typing::Tuple(elems) => {
+                            self.report(value.span, &format!("cannot destructure tuple of length {} into {} variables", elems.len(), names.len()));
+                            vec![None; names.len()]
+                        }
+                        Typing::Unknown => vec![None; names.len()],
+                        other => {
+                            self.conflict("let tuple", &Typing::Tuple(vec![]), other, value.span);
+                            vec![None; names.len()]
+                        }
+                    },
+                };
+                for (name, ety) in names.iter().zip(elem_tys) {
+                    if let Some(vt) = &ety { self.record_type(name.span, vt.clone()); }
+                    scope.mutable.remove(&name.name);
+                    scope.symbols.insert(name.name.clone(), Symbol::variable(ety, name.span));
+                }
+            }
+        }
     }
 
-    fn assignment(&mut self, name: &Ident, value: &Expr, scope: &Scope) {
-        let found = self.within(scope).infer(value);
-        let Some(symbol) = scope.symbols.get(&name.name) else {
-            let error = unresolved(&name.name, "variable");
-            self.diagnostics.push(Diagnostic::new(error, name.span));
-            return;
+    fn for_stmt(&mut self, span: Span, counter: &Ident, source: &ForSource, body: &Block, scope: &Scope) {
+        let counter_ty = match source {
+            ForSource::Range { start, end } => self.range(span, start, end, scope),
+            ForSource::Iterable(expr) => match self.within(scope).infer(expr) {
+                Typing::Unknown | Typing::List(None) => None,
+                Typing::List(Some(elem)) => elem.settled(),
+                Typing::Tensor(Shape::Vector(_), dim) => Some(ValueType::Scalar(dim.unwrap_or_default())),
+                other => {
+                    self.conflict("for loop", &Typing::List(None), &other, expr.span);
+                    None
+                }
+            },
         };
-        if !scope.mutable.contains(&name.name) {
-            let reason = "only variables declared with `let mut` can be assigned to";
-            self.report(name.span, reason);
+        if let Some(vt) = &counter_ty {
+            self.record_type(counter.span, vt.clone());
         }
-        let expected = Typing::from(symbol.ty);
-        if expected.unify(found).is_none() {
-            let operation = format!("{} =", name.name);
-            self.conflict(&operation, expected, found, value.span);
-        }
+        let mut inner = scope.clone();
+        inner.symbols.insert(counter.name.clone(), Symbol::variable(counter_ty, counter.span));
+        inner.mutable.remove(&counter.name);
+        let prev = self.in_loop;
+        self.in_loop = true;
+        self.effect_block(body, inner);
+        self.in_loop = prev;
     }
 
-    fn range(&mut self, span: Span, start: &Expr, end: &Expr, scope: &Scope) {
-        for bound in [start, end] {
-            let found = self.within(scope).infer(bound);
-            if NUMBER.unify(found).is_none() {
-                self.conflict("for range", NUMBER, found, bound.span);
+    fn range(&mut self, span: Span, start: &Expr, end: &Expr, scope: &Scope) -> Option<ValueType> {
+        let (s_ty, e_ty) = (self.within(scope).infer(start), self.within(scope).infer(end));
+        let is_int = s_ty == Typing::Int
+            || e_ty == Typing::Int
+            || (matches!(s_ty, Typing::IntLit | Typing::ZeroLit)
+                && matches!(e_ty, Typing::IntLit | Typing::ZeroLit));
+        let expected = if is_int { Typing::Int } else { NUMBER };
+        for (bound, found) in [(start, &s_ty), (end, &e_ty)] {
+            if expected.unify(found).is_none() {
+                self.conflict("for range", &expected, found, bound.span);
             }
-        }
-        for bound in [start, end] {
-            if literal_number(bound).is_some_and(|value| value.fract() != 0.0) {
+            if literal_number(bound).is_some_and(|v| v.fract() != 0.0) {
                 self.report(bound.span, "the bounds of a range must be integers");
             }
         }
-        if let (Some(start), Some(end)) = (literal_number(start), literal_number(end)) {
-            if end - start > MAX_STEPS as f64 {
-                let reason = format!("a loop can have at most {MAX_STEPS} iterations");
-                self.report(span, &reason);
+        if let (Some(s), Some(e)) = (literal_number(start), literal_number(end)) {
+            if e - s > MAX_STEPS as f64 {
+                self.report(span, &format!("a loop can have at most {MAX_STEPS} iterations"));
             }
         }
+        let bound_vt = if is_int { ValueType::Int } else { ValueType::Scalar(Dimension::DIMENSIONLESS) };
+        self.concretize(start, &bound_vt);
+        self.concretize(end, &bound_vt);
+        Some(bound_vt)
     }
 
-    /// The same inference with other variables visible.
-    fn within<'s>(&'s mut self, scope: &'s Scope) -> Inference<'s> {
+    pub fn within<'s>(&'s mut self, scope: &'s Scope) -> Inference<'s> {
         Inference {
             context: self.context,
             scope,
             geometry: self.geometry,
             report_undeclared: self.report_undeclared,
-            returns: self.returns,
+            returns: self.returns.clone(),
+            in_loop: self.in_loop,
             diagnostics: self.diagnostics,
+            type_table: self.type_table.as_deref_mut(),
         }
     }
 
-    fn report(&mut self, span: Span, reason: &str) {
+    pub fn report(&mut self, span: Span, reason: &str) {
         let error = ArcheError::InvalidExpression {
             expression: span.slice(self.context.source).to_owned(),
             reason: reason.to_owned(),

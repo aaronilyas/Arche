@@ -14,6 +14,7 @@ use crate::scope::Scope;
 use crate::signature::Context;
 use crate::span::Span;
 use crate::symbolic::Reducer;
+use crate::type_table::TypeTable;
 use crate::types::Typing;
 use crate::units::Dimension;
 use serde::{Deserialize, Serialize};
@@ -139,10 +140,11 @@ fn evaluate_constraint(context: Context, scope: &Scope, constraint: &Constraint)
     let Constraint { lhs, op, rhs, .. } = constraint;
     let source = context.source;
     let mut diagnostics = Vec::new();
+    let mut local_types = TypeTable::default();
     let geometry = Geometry::of_exprs(&[lhs, rhs], None, scope, context.functions);
     let ty = Inference {
         report_undeclared: false,
-        ..Inference::new(context, scope, geometry, &mut diagnostics)
+        ..Inference::new(context, scope, geometry, &mut diagnostics).with_types(&mut local_types)
     }
     .comparison(*op, lhs, rhs);
     if !diagnostics.is_empty() {
@@ -154,9 +156,13 @@ fn evaluate_constraint(context: Context, scope: &Scope, constraint: &Constraint)
         scope,
         unknowns: Vec::new(),
     };
-    let mut reducer = Reducer::new(context, scope);
-    let reduced = reduce_constraint(&mut reducer, constraint);
-    let sides = reduced.and_then(|(lhs, rhs)| Ok((evaluation.eval(&lhs)?, evaluation.eval(&rhs)?)));
+    let mut reducer = Reducer::new(context, scope).with_types(&local_types);
+    let sides = if reducer.can_bypass(lhs, geometry) && reducer.can_bypass(rhs, geometry) {
+        evaluation.eval(lhs).and_then(|l| Ok((l, evaluation.eval(rhs)?)))
+    } else {
+        reduce_constraint(&mut reducer, constraint)
+            .and_then(|(l, r)| Ok((evaluation.eval(&l)?, evaluation.eval(&r)?)))
+    };
     let (left, right) = match sides {
         Ok((Some(left), Some(right))) => (left, right),
         Ok(_) => {
@@ -180,9 +186,11 @@ fn evaluate_constraint(context: Context, scope: &Scope, constraint: &Constraint)
     }
     let quantity = |number: Number| Quantity {
         value: number.value,
-        dimension: match ty {
-            Typing::Tensor(_, dimension) => dimension.unwrap_or_default(),
-            Typing::Unknown | Typing::Bool => Dimension::DIMENSIONLESS,
+        dimension: match &ty {
+            Typing::Tensor(_, dimension) | Typing::Complex(dimension) => {
+                dimension.unwrap_or_default()
+            }
+            _ => Dimension::DIMENSIONLESS,
         },
     };
     let approx_equal = left.approx_eq(right);

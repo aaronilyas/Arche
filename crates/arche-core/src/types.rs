@@ -1,10 +1,12 @@
-//! Value types: tensor shape and SI dimension together, or `bool`, fully known (`ValueType`) or partly (`Typing`).
-//! Inputs: `&TypeExpr`, `&str` source; outputs: `Option<ValueType>`, `Typing`, component names, and mismatch `ArcheError`s.
+//! Value types (`ValueType`, `Shape`) covering tensors, `bool`, `int`, `rat`, `complex<U>`, tuples, lists, structs, enums.
+//! Inputs: `&TypeExpr`, `&TypeDefs`, `&str` source; outputs: `Option<ValueType>`, `Shape`, component names.
 
-use crate::ast::{TypeExpr, TypeKind};
+use crate::ast::{TypeExpr, TypeKind, UnitExpr};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
-use crate::quantity::resolve_unit;
+use crate::quantity::{resolve_unit, resolve_unit_scale};
+use crate::type_defs::TypeDefs;
+pub use crate::typing::Typing;
 use crate::units::Dimension;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -18,27 +20,23 @@ pub enum Shape {
     Matrix(usize, usize),
 }
 
-/// The type of a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// The resolved static type of a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ValueType {
     Scalar(Dimension),
     Vector(usize, Dimension),
     Matrix(usize, usize, Dimension),
     Bool,
-}
-
-/// What is known about the type of an expression.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Typing {
-    /// Undeclared or erroneous, with the error already reported; compatible with everything.
-    Unknown,
-    Bool,
-    /// The dimension is `None` if any will do, as for a bare zero.
-    Tensor(Shape, Option<Dimension>),
+    Int,
+    Rat,
+    Complex(Dimension),
+    Tuple(Vec<ValueType>),
+    List(Box<ValueType>),
+    Struct(String),
+    Enum(String),
 }
 
 impl Shape {
-    /// The number of components.
     pub const fn size(self) -> usize {
         match self {
             Self::Scalar => 1,
@@ -47,7 +45,6 @@ impl Shape {
         }
     }
 
-    /// The shape of a product: with a scalar, of a matrix and a vector, or of two matrices.
     pub fn product(self, rhs: Self) -> Option<Self> {
         match (self, rhs) {
             (Self::Scalar, shape) | (shape, Self::Scalar) => Some(shape),
@@ -61,7 +58,6 @@ impl Shape {
         }
     }
 
-    /// The shape and number of the items that an index selects from.
     pub const fn item(self) -> Option<(Self, usize)> {
         match self {
             Self::Scalar => None,
@@ -70,8 +66,6 @@ impl Shape {
         }
     }
 
-    /// The names of the components of a quantity called `name`: itself if scalar, `v.x` in up to three
-    /// dimensions, `v[3]` beyond, and `m[0][1]` for matrices.
     pub fn component_names(self, name: &str) -> Vec<String> {
         match self {
             Self::Scalar => vec![name.to_owned()],
@@ -96,112 +90,105 @@ impl ValueType {
         }
     }
 
-    /// The SI dimension of every component; `None` for `bool`.
-    pub const fn dimension(self) -> Option<Dimension> {
+    pub const fn dimension(&self) -> Option<Dimension> {
         match self {
-            Self::Scalar(dimension)
-            | Self::Vector(_, dimension)
-            | Self::Matrix(_, _, dimension) => Some(dimension),
-            Self::Bool => None,
+            Self::Scalar(d) | Self::Vector(_, d) | Self::Matrix(_, _, d) | Self::Complex(d) => {
+                Some(*d)
+            }
+            _ => None,
         }
     }
 
-    /// The arrangement of the components; a `bool` is stored as the single number 0 or 1.
-    pub const fn shape(self) -> Shape {
+    pub const fn shape(&self) -> Shape {
         match self {
-            Self::Scalar(_) | Self::Bool => Shape::Scalar,
-            Self::Vector(length, _) => Shape::Vector(length),
-            Self::Matrix(rows, cols, _) => Shape::Matrix(rows, cols),
+            Self::Vector(length, _) => Shape::Vector(*length),
+            Self::Matrix(rows, cols, _) => Shape::Matrix(*rows, *cols),
+            _ => Shape::Scalar,
         }
     }
 
-    /// Resolves a type annotation, or reports the errors in its unit.
+    /// Resolves a type annotation against declared `struct`/`enum` definitions and SI units.
     pub fn resolve(
         source: &str,
         annotation: &TypeExpr,
+        types: &TypeDefs,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<Self> {
-        let (shape, unit) = match &annotation.kind {
-            TypeKind::Bool => return Some(Self::Bool),
-            TypeKind::Scalar(unit) => (Shape::Scalar, unit),
-            TypeKind::Vector { length, unit } => (Shape::Vector(*length), unit),
-            TypeKind::Matrix { rows, cols, unit } => (Shape::Matrix(*rows, *cols), unit),
-        };
-        match resolve_unit(source, unit) {
-            Ok(quantity) => Some(Self::new(shape, quantity.dimension)),
-            Err(errors) => {
-                diagnostics.extend(errors);
-                None
+        match &annotation.kind {
+            TypeKind::Bool => Some(Self::Bool),
+            TypeKind::Int => Some(Self::Int),
+            TypeKind::Rat => Some(Self::Rat),
+            TypeKind::Complex(unit) => {
+                resolve_linear_dim(source, unit, "complex", diagnostics).map(Self::Complex)
+            }
+            TypeKind::Tuple(items) => {
+                let mut resolved = Vec::with_capacity(items.len());
+                let mut ok = true;
+                for item in items {
+                    match Self::resolve(source, item, types, diagnostics) {
+                        Some(ty) => resolved.push(ty),
+                        None => ok = false,
+                    }
+                }
+                ok.then_some(Self::Tuple(resolved))
+            }
+            TypeKind::List(elem) => {
+                let elem = Self::resolve(source, elem, types, diagnostics)?;
+                Some(Self::List(Box::new(elem)))
+            }
+            TypeKind::Scalar(unit) => {
+                if let [f] = unit.factors.as_slice() {
+                    if f.exponent == 1 && f.den == 1 {
+                        if types.structs.contains_key(&f.symbol.name) {
+                            return Some(Self::Struct(f.symbol.name.clone()));
+                        }
+                        if types.enums.contains_key(&f.symbol.name) {
+                            return Some(Self::Enum(f.symbol.name.clone()));
+                        }
+                    }
+                }
+                match resolve_unit(source, unit) {
+                    Ok(q) => Some(Self::Scalar(q.dimension)),
+                    Err(errors) => {
+                        diagnostics.extend(errors);
+                        None
+                    }
+                }
+            }
+            TypeKind::Vector { length, unit } => {
+                resolve_linear_dim(source, unit, "vec", diagnostics)
+                    .map(|dim| Self::Vector(*length, dim))
+            }
+            TypeKind::Matrix { rows, cols, unit } => {
+                resolve_linear_dim(source, unit, "mat", diagnostics)
+                    .map(|dim| Self::Matrix(*rows, *cols, dim))
             }
         }
     }
 }
 
-impl Typing {
-    pub const fn scalar(dimension: Option<Dimension>) -> Self {
-        Self::Tensor(Shape::Scalar, dimension)
-    }
-
-    /// The type both agree on, completed by what is known about either; `None` if they conflict.
-    pub fn unify(self, other: Self) -> Option<Self> {
-        match (self, other) {
-            (Self::Unknown, known) | (known, Self::Unknown) => Some(known),
-            (Self::Bool, Self::Bool) => Some(Self::Bool),
-            (Self::Tensor(a, None), Self::Tensor(b, dimension))
-            | (Self::Tensor(a, dimension), Self::Tensor(b, None))
-                if a == b =>
-            {
-                Some(Self::Tensor(a, dimension))
-            }
-            _ => (self == other).then_some(self),
+fn resolve_linear_dim(
+    source: &str,
+    unit: &UnitExpr,
+    container: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Dimension> {
+    match resolve_unit_scale(source, unit) {
+        Ok(scale) if scale.is_affine() => {
+            let error = ArcheError::InvalidExpression {
+                expression: unit.span.slice(source).to_owned(),
+                reason: format!(
+                    "affine temperature unit cannot be used in `{container}<...>`; use `K`"
+                ),
+            };
+            diagnostics.push(Diagnostic::new(error, unit.span));
+            None
         }
-    }
-
-    /// The type of a variable holding such a value: without a dimension, zero is a plain number.
-    pub fn settled(self) -> Option<ValueType> {
-        match self {
-            Self::Unknown => None,
-            Self::Bool => Some(ValueType::Bool),
-            Self::Tensor(shape, dimension) => {
-                Some(ValueType::new(shape, dimension.unwrap_or_default()))
-            }
+        Ok(scale) => Some(scale.dimension),
+        Err(errors) => {
+            diagnostics.extend(errors);
+            None
         }
-    }
-
-    /// The error for a value of type `found` where `self` is expected: `UnitMismatch` if only the
-    /// dimensions differ, and else `TypeMismatch`.
-    pub fn conflict(self, operation: &str, found: Self) -> ArcheError {
-        if let (Self::Tensor(a, Some(expected)), Self::Tensor(b, Some(found))) = (self, found) {
-            if a == b {
-                return ArcheError::UnitMismatch {
-                    operation: operation.to_owned(),
-                    expected,
-                    found,
-                    distance: expected.l1_distance(found),
-                };
-            }
-        }
-        ArcheError::TypeMismatch {
-            operation: operation.to_owned(),
-            expected: self.to_string(),
-            found: found.to_string(),
-        }
-    }
-}
-
-impl From<ValueType> for Typing {
-    fn from(ty: ValueType) -> Self {
-        match ty {
-            ValueType::Bool => Self::Bool,
-            _ => Self::Tensor(ty.shape(), ty.dimension()),
-        }
-    }
-}
-
-/// An undetermined type is one whose error has already been reported.
-impl From<Option<ValueType>> for Typing {
-    fn from(ty: Option<ValueType>) -> Self {
-        ty.map_or(Self::Unknown, Self::from)
     }
 }
 
@@ -216,20 +203,8 @@ impl fmt::Display for Shape {
     }
 }
 
-impl fmt::Display for Typing {
-    /// Writes the shape with the dimension, e.g. `vec3<L T^-1>`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unknown => f.write_str("unknown"),
-            Self::Bool => f.write_str("bool"),
-            Self::Tensor(shape, Some(dimension)) => write!(f, "{shape}<{dimension}>"),
-            Self::Tensor(shape, None) => write!(f, "{shape}"),
-        }
-    }
-}
-
 impl fmt::Display for ValueType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Typing::from(*self).fmt(f)
+        Typing::from(self).fmt(f)
     }
 }

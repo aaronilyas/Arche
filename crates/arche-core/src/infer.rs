@@ -1,68 +1,119 @@
-//! Type inference over expressions: shape and SI dimension together, reporting mismatches and unknown names.
+//! Type inference entry point over expressions, dispatching operators, calls, composites, and blocks.
 //! Inputs: `&Expr`, `Context`, `&Scope`, `Geometry`; outputs: `Typing` and pushed `Diagnostic`s.
 
-use crate::ast::{BinaryOp, CmpOp, Expr, ExprKind, LogicOp};
+use crate::ast::{Block, CmpOp, Expr, ExprKind, LogicOp};
+use crate::constants;
 use crate::declarations::unresolved;
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::geometry::Geometry;
-use crate::quantity::resolve_unit;
+pub use crate::infer_ops::{literal_number, static_rational_exp};
+use crate::quantity::resolve_unit_scale;
 use crate::scope::Scope;
 use crate::signature::Context;
 use crate::span::Span;
-use crate::types::{Shape, Typing};
+use crate::type_table::TypeTable;
+use crate::types::{Shape, Typing, ValueType};
 use crate::units::Dimension;
 
-/// Inference context. Calls, vectors, and indices are typed in `infer_call`, blocks and `if` in
-/// `infer_block`.
-///
-/// Dimensions are left open only for bare zeros, and types for undeclared quantities and reported errors.
+/// Inference context. Binary ops live in `infer_ops`, built-ins in `infer_builtins`/`infer_call`,
+/// composites in `infer_data`, `match` in `infer_match`, blocks/statements in `infer_block`/`infer_stmt`.
 pub struct Inference<'a> {
     pub context: Context<'a>,
     pub scope: &'a Scope,
     pub geometry: Geometry,
-    /// Whether undeclared quantities are errors; otherwise they are unconstrained.
     pub report_undeclared: bool,
-    /// The type that `return` must have, or `None` where there can be none.
     pub returns: Option<Typing>,
+    pub in_loop: bool,
     pub diagnostics: &'a mut Vec<Diagnostic>,
+    pub type_table: Option<&'a mut TypeTable>,
 }
 
 impl<'a> Inference<'a> {
-    /// Inference outside of a function; undeclared quantities are errors if `scope` is complete.
-    pub fn new(
-        context: Context<'a>,
-        scope: &'a Scope,
-        geometry: Geometry,
-        diagnostics: &'a mut Vec<Diagnostic>,
-    ) -> Self {
+    pub fn new(context: Context<'a>, scope: &'a Scope, geometry: Geometry, diagnostics: &'a mut Vec<Diagnostic>) -> Self {
         Self {
             context,
             scope,
             geometry,
             report_undeclared: scope.complete,
             returns: None,
+            in_loop: false,
             diagnostics,
+            type_table: None,
         }
+    }
+
+    pub fn with_types(mut self, table: &'a mut TypeTable) -> Self {
+        self.type_table = Some(table);
+        self
     }
 }
 
 impl Inference<'_> {
-    /// Infers the type of `expr`.
+    pub(crate) fn record_raw(&mut self, span: Span, ty: &Typing) {
+        if let Some(table) = self.type_table.as_deref_mut() { table.record_raw(span, ty); }
+    }
+    pub(crate) fn record_type(&mut self, span: Span, ty: ValueType) {
+        if let Some(table) = self.type_table.as_deref_mut() { table.record(span, ty); }
+    }
+    pub(crate) fn concretize(&mut self, expr: &Expr, target: &ValueType) {
+        if let Some(table) = self.type_table.as_deref_mut() { table.concretize(expr, target); }
+    }
+    pub(crate) fn concretize_block(&mut self, block: &Block, target: &ValueType) {
+        if let Some(table) = self.type_table.as_deref_mut() { table.concretize_block(block, target); }
+    }
+
+    /// Infers `expr`, propagating an expected `List<T>` type into bracket literals and branches.
+    pub fn infer_expected(&mut self, expr: &Expr, expected: Option<&Typing>) -> Typing {
+        let ty = match (&expr.kind, expected) {
+            (ExprKind::Vector(items), Some(Typing::List(Some(elem)))) => self.list_literal(expr, items, elem),
+            (ExprKind::Tuple(items), Some(Typing::Tuple(exps))) if items.len() == exps.len() => {
+                Typing::Tuple(items.iter().zip(exps).map(|(i, e)| self.infer_expected(i, Some(e))).collect())
+            }
+            (ExprKind::If(branches), exp) => {
+                let returns = self.returns.take();
+                let ty = self.conditional_expected(expr, branches, exp);
+                self.returns = returns;
+                ty
+            }
+            (ExprKind::Match(m), exp) => {
+                let returns = self.returns.take();
+                let ty = self.match_expr(expr, &m.scrutinee, &m.arms, exp);
+                self.returns = returns;
+                ty
+            }
+            (ExprKind::Block(block), exp) => self.value_block_expected(block, exp),
+            _ => self.infer(expr),
+        };
+        self.record_raw(expr.span, &ty);
+        if let Some(exp_vt) = expected.and_then(Typing::settled_concrete) {
+            self.concretize(expr, &exp_vt);
+        }
+        ty
+    }
+
     pub fn infer(&mut self, expr: &Expr) -> Typing {
+        let ty = self.infer_inner(expr);
+        self.record_raw(expr.span, &ty);
+        ty
+    }
+
+    fn infer_inner(&mut self, expr: &Expr) -> Typing {
         match &expr.kind {
-            ExprKind::Literal { unit: None, value } => {
+            ExprKind::Literal { unit: None, raw_int: Some(0), .. } => Typing::ZeroLit,
+            ExprKind::Literal { unit: None, raw_int: Some(_), .. } => Typing::IntLit,
+            ExprKind::Literal { unit: None, value, .. } => {
                 Typing::scalar((*value != 0.0).then_some(Dimension::DIMENSIONLESS))
             }
-            ExprKind::Literal {
-                unit: Some(unit), ..
-            } => match resolve_unit(self.context.source, unit) {
-                Ok(quantity) => Typing::scalar(Some(quantity.dimension)),
-                Err(diagnostics) => {
-                    self.diagnostics.extend(diagnostics);
-                    Typing::Unknown
+            ExprKind::Literal { unit: Some(unit), .. } => {
+                match resolve_unit_scale(self.context.source, unit) {
+                    Ok(scale) => Typing::scalar(Some(scale.dimension)),
+                    Err(diagnostics) => {
+                        self.diagnostics.extend(diagnostics);
+                        Typing::Unknown
+                    }
                 }
-            },
+            }
             ExprKind::Bool(_) => Typing::Bool,
             ExprKind::Symbol(name) => self.symbol(name, expr.span),
             ExprKind::Neg(inner) => {
@@ -70,100 +121,130 @@ impl Inference<'_> {
                 self.numeric("-", ty, inner.span)
             }
             ExprKind::Not(inner) => self.condition("!", inner),
-            ExprKind::Binary { op, lhs, rhs } => match op {
-                BinaryOp::Add | BinaryOp::Sub => {
-                    let operation = if *op == BinaryOp::Add { "+" } else { "-" };
-                    let ty = self.matching(operation, lhs, rhs);
-                    self.numeric(operation, ty, expr.span)
-                }
-                BinaryOp::Mul | BinaryOp::Div => self.product(expr, *op, lhs, rhs),
-            },
-            ExprKind::Pow { base, exponent } => {
-                let ty = self.factor(base);
-                let Some(dimension) = self.scalar("^", ty, base.span) else {
-                    return Typing::Unknown;
-                };
-                if *exponent == 0 {
-                    return Typing::scalar(Some(Dimension::DIMENSIONLESS));
-                }
-                self.derived(expr, Shape::Scalar, dimension, |d| d.checked_pow(*exponent))
-            }
+            ExprKind::Binary { op, lhs, rhs } => self.binary_op(expr, *op, lhs, rhs),
+            ExprKind::Pow { base, exponent } => self.infer_pow(expr, base, exponent),
             ExprKind::Call { function, args } => self.call(expr, function, args),
+            ExprKind::MethodCall(mc) => self.method_call(expr, &mc.receiver, &mc.method, &mc.args),
             ExprKind::Compare { op, lhs, rhs } => {
                 self.comparison(*op, lhs, rhs);
                 Typing::Bool
             }
             ExprKind::Logic { op, lhs, rhs } => {
-                let operation = match op {
-                    LogicOp::And => "&&",
-                    LogicOp::Or => "||",
-                };
+                let operation = match op { LogicOp::And => "&&", LogicOp::Or => "||" };
                 self.condition(operation, lhs);
                 self.condition(operation, rhs)
             }
             ExprKind::Vector(items) => self.vector(expr, items),
+            ExprKind::Tuple(items) => self.tuple(items),
             ExprKind::Index { base, index } => self.index(expr, base, index),
+            ExprKind::TupleIndex { base, index } => self.tuple_index(expr, base, *index),
+            ExprKind::Field(f) => self.field_access(expr, &f.base, &f.field),
+            ExprKind::StructLit(sl) => self.struct_lit(expr, &sl.name, &sl.fields),
+            ExprKind::EnumVariant(ev) => self.enum_variant(expr, &ev.enum_name, &ev.variant, &ev.args),
             ExprKind::If(branches) => {
                 let returns = self.returns.take();
-                let ty = self.conditional(expr, branches);
+                let ty = self.conditional_expected(expr, branches, None);
                 self.returns = returns;
                 ty
             }
+            ExprKind::Match(m) => {
+                let returns = self.returns.take();
+                let ty = self.match_expr(expr, &m.scrutinee, &m.arms, None);
+                self.returns = returns;
+                ty
+            }
+            ExprKind::Block(block) => self.value_block_expected(block, None),
         }
     }
 
-    /// Requires both operands of `operation` to agree and returns their common type.
     pub fn matching(&mut self, operation: &str, lhs: &Expr, rhs: &Expr) -> Typing {
         let (expected, found) = (self.infer(lhs), self.infer(rhs));
-        expected.unify(found).unwrap_or_else(|| {
-            self.conflict(operation, expected, found, rhs.span);
+        let unified = expected.unify(&found).unwrap_or_else(|| {
+            self.conflict(operation, &expected, &found, rhs.span);
             Typing::Unknown
-        })
+        });
+        if let Some(vt) = unified.settled_concrete() {
+            self.concretize(lhs, &vt);
+            self.concretize(rhs, &vt);
+        }
+        unified
     }
 
-    /// Requires two scalars of the same dimension, or two conditions if `op` tests equality, and returns
-    /// their common type.
     pub fn comparison(&mut self, op: CmpOp, lhs: &Expr, rhs: &Expr) -> Typing {
         let ty = self.matching(op.symbol(), lhs, rhs);
+        let cmp_vt = match &ty {
+            Typing::IntLit | Typing::ZeroLit => Some(ValueType::Int),
+            _ => ty.settled(),
+        };
+        if let Some(vt) = cmp_vt {
+            self.concretize(lhs, &vt);
+            self.concretize(rhs, &vt);
+        }
         let equality = matches!(op, CmpOp::Eq | CmpOp::Ne);
-        if !(equality && ty == Typing::Bool) {
-            self.scalar(op.symbol(), ty, lhs.span);
+        let ok = match &ty {
+            Typing::Unknown
+            | Typing::ZeroLit
+            | Typing::IntLit
+            | Typing::Int
+            | Typing::Rat
+            | Typing::Tensor(Shape::Scalar, _) => true,
+            Typing::Bool
+            | Typing::Complex(_)
+            | Typing::Tuple(_)
+            | Typing::List(_)
+            | Typing::Struct(_)
+            | Typing::Enum(_) => equality,
+            Typing::Tensor(..) => false,
+        };
+        if !ok {
+            self.conflict(op.symbol(), &Typing::scalar(None), &ty, lhs.span);
         }
         ty
     }
 
-    /// Requires `expr` to be a condition.
     pub fn condition(&mut self, operation: &str, expr: &Expr) -> Typing {
         let found = self.infer(expr);
-        if Typing::Bool.unify(found).is_none() {
-            self.conflict(operation, Typing::Bool, found, expr.span);
+        if Typing::Bool.unify(&found).is_none() {
+            self.conflict(operation, &Typing::Bool, &found, expr.span);
         }
         Typing::Bool
     }
 
-    /// The dimension of a scalar, which is itself `None` if any will do. Reports other types.
-    pub fn scalar(&mut self, operation: &str, ty: Typing, span: Span) -> Option<Option<Dimension>> {
+    pub fn scalar(&mut self, operation: &str, ty: &Typing, span: Span) -> Option<Option<Dimension>> {
         match ty {
-            Typing::Tensor(Shape::Scalar, dimension) => Some(dimension),
+            Typing::Tensor(Shape::Scalar, dimension) => Some(*dimension),
+            Typing::ZeroLit => Some(None),
+            Typing::IntLit => Some(Some(Dimension::DIMENSIONLESS)),
             Typing::Unknown => None,
-            Typing::Bool | Typing::Tensor(..) => {
-                self.conflict(operation, Typing::scalar(None), ty, span);
+            _ => {
+                self.conflict(operation, &Typing::scalar(None), ty, span);
                 None
             }
         }
     }
 
-    fn numeric(&mut self, operation: &str, ty: Typing, span: Span) -> Typing {
-        if ty == Typing::Bool {
-            self.conflict(operation, Typing::scalar(None), ty, span);
-            return Typing::Unknown;
+    pub fn numeric(&mut self, operation: &str, ty: Typing, span: Span) -> Typing {
+        match ty {
+            Typing::Unknown
+            | Typing::ZeroLit
+            | Typing::IntLit
+            | Typing::Int
+            | Typing::Rat
+            | Typing::Complex(_)
+            | Typing::Tensor(..) => ty,
+            _ => {
+                self.conflict(operation, &Typing::scalar(None), &ty, span);
+                Typing::Unknown
+            }
         }
-        ty
     }
 
     fn symbol(&mut self, name: &str, span: Span) -> Typing {
         if let Some(symbol) = self.scope.symbols.get(name) {
-            return Typing::from(symbol.ty);
+            return Typing::from(symbol.ty.as_ref());
+        }
+        if let Some(constant) = constants::lookup(name) {
+            return Typing::scalar(Some(constant.dimension));
         }
         if self.report_undeclared {
             let error = unresolved(name, "quantity");
@@ -172,40 +253,6 @@ impl Inference<'_> {
         Typing::Unknown
     }
 
-    /// Infers an operand of `*`, `/`, or `^`, where any unconstrained bare-zero expression is clamped
-    /// to dimensionless: leaving it open would hide mismatches like `(0 + 0) * (1 kg) = 1 m`.
-    fn factor(&mut self, expr: &Expr) -> Typing {
-        match self.infer(expr) {
-            Typing::Tensor(shape, None) => Typing::Tensor(shape, Some(Dimension::DIMENSIONLESS)),
-            ty => ty,
-        }
-    }
-
-    fn product(&mut self, expr: &Expr, op: BinaryOp, lhs: &Expr, rhs: &Expr) -> Typing {
-        let (left, right) = (self.factor(lhs), self.factor(rhs));
-        let operation = if op == BinaryOp::Mul { "*" } else { "/" };
-        let left = self.numeric(operation, left, lhs.span);
-        let right = self.numeric(operation, right, rhs.span);
-        if op == BinaryOp::Div && self.scalar(operation, right, rhs.span).is_none() {
-            return Typing::Unknown;
-        }
-        let (Typing::Tensor(a, left), Typing::Tensor(b, right)) = (left, right) else {
-            return Typing::Unknown;
-        };
-        let Some(shape) = a.product(b) else {
-            let reason = format!("{a} and {b} cannot be multiplied; use `dot` or `cross`");
-            return self.invalid(expr, reason);
-        };
-        let (Some(left), Some(right)) = (left, right) else {
-            return Typing::Tensor(shape, None);
-        };
-        self.derived(expr, shape, Some(left), |left| match op {
-            BinaryOp::Div => left.checked_div(right),
-            _ => left.checked_mul(right),
-        })
-    }
-
-    /// A tensor whose dimension follows from `dimension`; reports `None` from `derive` as an overflow.
     pub fn derived(
         &mut self,
         expr: &Expr,
@@ -222,8 +269,7 @@ impl Inference<'_> {
         }
     }
 
-    /// Reports that `found` occurs at `span` instead of `expected`.
-    pub fn conflict(&mut self, operation: &str, expected: Typing, found: Typing, span: Span) {
+    pub fn conflict(&mut self, operation: &str, expected: &Typing, found: &Typing, span: Span) {
         let error = expected.conflict(operation, found);
         self.diagnostics.push(Diagnostic::new(error, span));
     }
@@ -235,18 +281,5 @@ impl Inference<'_> {
         };
         self.diagnostics.push(Diagnostic::new(error, expr.span));
         Typing::Unknown
-    }
-}
-
-/// The numeric value of a bare unitless literal, allowing unary minus (`-1`, `--1`).
-pub fn literal_number(mut expr: &Expr) -> Option<f64> {
-    let mut sign = 1.0;
-    while let ExprKind::Neg(inner) = &expr.kind {
-        sign = -sign;
-        expr = inner;
-    }
-    match expr.kind {
-        ExprKind::Literal { value, unit: None } => Some(sign * value),
-        _ => None,
     }
 }

@@ -126,7 +126,9 @@ fn tag_dimension(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Dimension> {
     let named = match tag.factors.as_slice() {
-        [factor] if factor.exponent == 1 => named_dimension(&factor.symbol.name),
+        [factor] if factor.exponent == 1 && factor.den == 1 => {
+            named_dimension(&factor.symbol.name)
+        }
         _ => None,
     };
     named.or_else(|| unit_dimension(source, tag, diagnostics))

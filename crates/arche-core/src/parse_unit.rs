@@ -1,8 +1,9 @@
-//! Unit-expression parsing for declarations (`: m^2/s`) and for suffixes on number literals (`8.3 J/(mol*K)`).
-//! Input: tokens from a `Parser`; outputs: `Parsed<UnitExpr>` and `Parsed<i8>` integer exponents.
+//! Unit-expression parsing for declarations (`: m^2/s`, `m^(3/2)`) and suffixes on number literals (`8.3 J/(mol*K)`).
+//! Input: tokens from a `Parser`; outputs: `Parsed<UnitExpr>` and `Parsed<(i8, u8)>` rational unit exponents.
 
 use crate::ast::{UnitExpr, UnitFactor};
 use crate::cursor::{Parsed, Parser};
+use crate::dim_exp::DimExp;
 use crate::lexer::TokenKind;
 
 impl Parser<'_> {
@@ -20,17 +21,7 @@ impl Parser<'_> {
         })
     }
 
-    /// Parses the optional unit after a number literal.
-    ///
-    /// The first symbol is any identifier following the number, with or without whitespace, and may
-    /// carry an `^int` power. The unit then extends across `*` or `/` only when the operator touches
-    /// both neighbours and is followed by an identifier or `(`:
-    ///
-    /// - `1e-9 m^2/s` and `8.3 J/(mol*K)` are single literals;
-    /// - `2 m / L` is the literal `2 m` divided by the symbol `L`, whereas in `2 m/L` `L` is a unit;
-    /// - `2 m/3` is the literal `2 m` divided by `3`.
-    ///
-    /// An identifier followed by `:` is never a unit: it labels the next clause or parameter.
+    /// Parses the optional unit after a number literal (`1e-9 m^2/s`, `8.3 J/(mol*K)`, `25 degC`).
     pub fn unit_suffix(&mut self) -> Parsed<Option<UnitExpr>> {
         if !self.at(TokenKind::Ident) || self.at_label() {
             return Ok(None);
@@ -48,7 +39,6 @@ impl Parser<'_> {
         }))
     }
 
-    /// Whether the operator at the cursor touches both neighbours and is followed by a unit symbol or group.
     fn unit_continues(&self) -> bool {
         let operator = self.peek().span;
         let next = self.peek_at(1);
@@ -58,7 +48,6 @@ impl Parser<'_> {
             && matches!(next.kind, TokenKind::Ident | TokenKind::LParen)
     }
 
-    /// Returns the exponent sign applied by a `*` or `/` at the cursor.
     fn unit_operator(&self) -> Option<i32> {
         match self.peek().kind {
             TokenKind::Star => Some(1),
@@ -76,24 +65,18 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Parses `symbol`, `symbol^int`, `1` or `(product)`; `sign` is -1 inside a denominator.
+    /// Parses `symbol`, `symbol^int`, `symbol^(p/q)`, `1` or `(product)`; `sign` is -1 inside a denominator.
     fn unit_factor(&mut self, sign: i32, factors: &mut Vec<UnitFactor>) -> Parsed<()> {
         let token = self.peek();
         match token.kind {
             TokenKind::Ident if !self.at_label() => {
                 self.bump();
-                let exponent = match self.at(TokenKind::Caret) {
-                    true => self.exponent(sign)?,
-                    false => {
-                        if sign < 0 {
-                            -1
-                        } else {
-                            1
-                        }
-                    }
+                let (exponent, den) = match self.at(TokenKind::Caret) {
+                    true => self.unit_exponent(sign)?,
+                    false => (if sign < 0 { -1 } else { 1 }, 1),
                 };
                 let symbol = self.to_ident(token);
-                factors.push(UnitFactor { symbol, exponent });
+                factors.push(UnitFactor { symbol, exponent, den });
                 Ok(())
             }
             TokenKind::LParen => {
@@ -134,26 +117,47 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Parses `^int` or `^-int` at the cursor and multiplies it by `sign`.
-    pub fn exponent(&mut self, sign: i32) -> Parsed<i8> {
+    /// Parses `^int`, `^-int`, `^(int)`, or `^(-?int/int)` at the cursor and multiplies by `sign`.
+    fn unit_exponent(&mut self, sign: i32) -> Parsed<(i8, u8)> {
         let caret = self.bump();
-        let negated = self.eat(TokenKind::Minus);
-        let token = self.peek();
-        let text = self.text(token);
-        if token.kind != TokenKind::Number || !text.bytes().all(|b| b.is_ascii_digit()) {
-            return self.unexpected("an integer literal exponent such as `^2` or `^-1`");
-        }
-        self.bump();
-        let sign = if negated { -sign } else { sign };
-        let value = text.parse::<i32>().ok().map(|n| n * sign);
-        let Some(value) = value.and_then(|n| i8::try_from(n).ok()) else {
-            let message = "exponent is out of range; it must lie between -128 and 127";
+        let (num, den) = if self.eat(TokenKind::LParen) {
+            let negated = self.eat(TokenKind::Minus);
+            let n = self.parse_uint_digits("an integer numerator such as `3`")?;
+            let d = if self.eat(TokenKind::Slash) {
+                self.parse_uint_digits("a positive integer denominator such as `2`")?
+            } else {
+                1
+            };
+            self.expect(TokenKind::RParen, "`)` after unit exponent")?;
+            let eff_sign = if negated { -sign } else { sign };
+            (n.checked_mul(eff_sign), d)
+        } else {
+            let negated = self.eat(TokenKind::Minus);
+            let n = self.parse_uint_digits("an integer literal exponent such as `^2` or `^-1`")?;
+            let eff_sign = if negated { -sign } else { sign };
+            (n.checked_mul(eff_sign), 1)
+        };
+        let Some(exp) = num.and_then(|n| DimExp::new(n, den)) else {
+            let message = "unit exponent is invalid or out of range";
             return self.fail(message, self.span_from(caret.span));
         };
         if self.at(TokenKind::Caret) {
             let message = "`^` cannot be chained; write a single exponent or add parentheses";
             return self.fail(message, self.peek().span);
         }
-        Ok(value)
+        Ok((exp.num(), exp.den()))
+    }
+
+    fn parse_uint_digits(&mut self, expected: &str) -> Parsed<i32> {
+        let token = self.peek();
+        let text = self.text(token);
+        if token.kind != TokenKind::Number || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return self.unexpected(expected);
+        }
+        self.bump();
+        match text.parse::<i32>() {
+            Ok(n) => Ok(n),
+            Err(_) => self.fail("exponent is out of range", token.span),
+        }
     }
 }

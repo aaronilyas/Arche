@@ -21,6 +21,7 @@ use crate::rational::{nullspace_int_basis, Rat};
 use crate::scope::Scope;
 use crate::signature::Context;
 use crate::span::Span;
+use crate::type_table::TypeTable;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Resolved species composition inside one reaction network.
@@ -55,14 +56,17 @@ fn check_one(
 ) {
     let diagnostics = &mut outcome.diagnostics;
     let mut scope = Scope { complete: true, ..Scope::default() };
-    bind_params(context, &net.params, &mut scope, diagnostics);
+    let mut local_types = TypeTable::default();
+    bind_params(context, &net.params, &mut scope, &mut local_types, diagnostics);
     for eq in &net.equations {
         let sides = [&eq.lhs, &eq.rhs];
         let geometry = Geometry::of_exprs(&sides, None, &scope, context.functions);
-        Inference::new(context, &scope, geometry, diagnostics).matching("=", &eq.lhs, &eq.rhs);
+        Inference::new(context, &scope, geometry, diagnostics)
+            .with_types(&mut local_types)
+            .matching("=", &eq.lhs, &eq.rhs);
     }
 
-    let lowered_eqs = network_equations(context, &net.name, &net.params, &net.equations, &scope).ok();
+    let lowered_eqs = network_equations(context, &net.name, &net.params, &net.equations, &scope, &local_types).ok();
     if is_first {
         if let Some(sys) = &lowered_eqs {
             if !sys.equations.is_empty() || !sys.relations.is_empty() {

@@ -8,7 +8,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 _DERIVATIVES = frozenset({"ddt", "grad", "div", "curl", "laplacian"})
-_SIGNS = {"Add": "+", "Sub": "-", "Mul": "*", "Div": "/", "Neg": "~"}
+_BINARY_FNS = frozenset({"atan2", "min", "max", "pow"})
+_SIGNS = {"Add": "+", "Sub": "-", "Mul": "*", "Div": "/", "Mod": "%", "Neg": "~"}
 
 
 def instruction_parts(instruction: Any) -> tuple[str, Any]:
@@ -53,7 +54,9 @@ def scan_code(code: Sequence[Any], bindings: Mapping[str, float]) -> tuple[list[
             starts.append(starts.pop())
         elif kind == "Call":
             start = starts.pop()
-            if operand in _DERIVATIVES:
+            if operand in _BINARY_FNS:
+                start = starts.pop()
+            elif operand in _DERIVATIVES:
                 has_deriv = True
                 opaque = f"{operand}({render_code(code[start:index])})"
                 if opaque not in bindings and opaque not in seen:
@@ -88,7 +91,10 @@ def eval_numeric(code: Sequence[Any], env: Mapping[str, float]) -> tuple[float, 
             stack.append((start, val, abs(val) if operand < 0 else max(abs(val), mag**operand)))
         elif kind == "Call":
             start, x, _ = stack.pop()
-            if operand in _DERIVATIVES:
+            if operand in _BINARY_FNS:
+                start, left, _ = stack.pop()
+                val = _apply_fn2(operand, left, x)
+            elif operand in _DERIVATIVES:
                 val = env[f"{operand}({render_code(code[start:index])})"]
             else:
                 val = _apply_fn(operand, x)
@@ -119,7 +125,26 @@ def _apply_bin(kind: str, lv: float, lmag: float, rv: float, rmag: float) -> tup
             raise ZeroDivisionError("division by zero")
         val = lv / rv
         return val, max(abs(val), lmag / abs(rv))
+    if kind == "Mod":
+        if rv == 0.0:
+            raise ZeroDivisionError("modulo by zero")
+        val = math.fmod(lv, rv)
+        return val, max(abs(val), lmag, rmag)
     raise ValueError(f"unsupported operator `{kind}`")
+
+
+def _apply_fn2(name: str, a: float, b: float) -> float:
+    if name == "atan2":
+        return math.atan2(a, b)
+    if name == "min":
+        return min(a, b)
+    if name == "max":
+        return max(a, b)
+    if name == "pow":
+        if a == 0.0 and b < 0.0:
+            raise ZeroDivisionError("division by zero in pow")
+        return math.pow(a, b)
+    raise ValueError(f"unsupported function `{name}`")
 
 
 def _apply_fn(name: str, x: float) -> float:
@@ -129,6 +154,14 @@ def _apply_fn(name: str, x: float) -> float:
         if x <= 0.0:
             raise ValueError("ln of non-positive value")
         return math.log(x)
+    if name == "log10":
+        if x <= 0.0:
+            raise ValueError("log10 of non-positive value")
+        return math.log10(x)
+    if name == "log2":
+        if x <= 0.0:
+            raise ValueError("log2 of non-positive value")
+        return math.log2(x)
     if name == "sqrt":
         if x < 0.0:
             raise ValueError("sqrt of negative value")
@@ -143,6 +176,23 @@ def _apply_fn(name: str, x: float) -> float:
         if abs(math.cos(x)) < 1e-15:
             raise ZeroDivisionError("tan at pole")
         return math.tan(x)
+    if name == "asin":
+        return math.asin(x)
+    if name == "acos":
+        return math.acos(x)
+    if name == "atan":
+        return math.atan(x)
+    if name == "sinh":
+        return math.sinh(x)
+    if name == "cosh":
+        return math.cosh(x)
     if name == "tanh":
         return math.tanh(x)
+    if name == "floor":
+        return float(math.floor(x))
+    if name == "ceil":
+        return float(math.ceil(x))
+    if name == "round":
+        frac, whole = math.modf(x)
+        return whole + (1.0 if x > 0.0 else -1.0) if abs(frac) >= 0.5 else whole
     raise ValueError(f"unsupported function `{name}`")

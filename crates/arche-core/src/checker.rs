@@ -1,9 +1,10 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
 //! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (`Diagnostic`s, `OracleObligation`s, `ConservationObligation`s, `DiagramWire`s, `SystemEquations`).
 
-use crate::ast::{Ident, Item, Program, SystemDecl, ReactionNetworkIR};
+use crate::ast::{Ident, Item, Program, ReactionNetworkIR, SystemDecl};
 use crate::chem_network::check_networks;
 use crate::chem_valence::check_molecules;
+use crate::constants;
 use crate::declarations::{report_duplicates, resolve_fields, resolve_traits, unresolved, Field};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{check_diagram, ConservationObligation, DiagramWire};
@@ -17,6 +18,8 @@ use crate::regime::{violation_error, OracleObligation, SystemEquations, Verdict}
 use crate::scope::{collect_symbols, Scope};
 use crate::signature::{check_functions, function_name, resolve_functions, Context};
 use crate::span::Span;
+use crate::type_defs::resolve_types;
+use crate::type_table::TypeTable;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -54,13 +57,16 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
     report_duplicates("molecule", names(|i| match i { Item::Molecule(d) => Some(&d.name), _ => None }), diagnostics);
     report_duplicates("network", names(|i| match i { Item::Network(d) => Some(&d.name), _ => None }), diagnostics);
 
-    let functions = resolve_functions(source, program, diagnostics);
+    let types = resolve_types(source, program, diagnostics);
+    let functions = resolve_functions(source, program, &types, diagnostics);
+    let expr_types = check_functions(source, &functions, &types, program, diagnostics);
     let context = Context {
         source,
         functions: &functions,
+        types: &types,
+        expr_types: &expr_types,
     };
-    check_functions(context, program, diagnostics);
-    let traits = resolve_traits(source, program, diagnostics);
+    let traits = resolve_traits(source, program, &types, diagnostics);
     let fields = resolve_fields(context, program, &traits, diagnostics);
     let mut diagrams = BTreeSet::new();
     for item in &program.items {
@@ -80,6 +86,8 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
             }
             Item::Import(_)
             | Item::Function(_)
+            | Item::Struct(_)
+            | Item::Enum(_)
             | Item::Trait(_)
             | Item::Field(_)
             | Item::Molecule(_)
@@ -119,15 +127,18 @@ fn check_system(
     }
     // An unknown field leaves the default, incomplete scope.
     let mut scope = field.map(|f| f.scope.clone()).unwrap_or_default();
-    bind_params(context, &system.params, &mut scope, diagnostics);
+    let mut local_types = TypeTable::default();
+    bind_params(context, &system.params, &mut scope, &mut local_types, diagnostics);
 
     for equation in &system.equations {
         let (lhs, rhs) = (&equation.lhs, &equation.rhs);
         let geometry = Geometry::of_exprs(&[lhs, rhs], None, &scope, context.functions);
-        Inference::new(context, &scope, geometry, diagnostics).matching("=", lhs, rhs);
+        Inference::new(context, &scope, geometry, diagnostics)
+            .with_types(&mut local_types)
+            .matching("=", lhs, rhs);
     }
     if let Some(field) = field {
-        let lowered = match system_equations(context, system, &field.envelope, &scope) {
+        let lowered = match system_equations(context, system, &field.envelope, &scope, &local_types) {
             Ok(lowered) => Some(lowered),
             Err(Halt::Invalid(errors)) => {
                 // What is ill-typed cannot be lowered either, but the reason has been reported.
@@ -179,7 +190,7 @@ fn check_regimes(
         let mut resolved = true;
         if scope.complete {
             for (name, _) in &symbols {
-                if scope.symbols.contains_key(*name) {
+                if scope.symbols.contains_key(*name) || constants::lookup(name).is_some() {
                     continue;
                 }
                 resolved = false;

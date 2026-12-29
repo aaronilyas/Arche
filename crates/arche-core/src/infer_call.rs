@@ -1,150 +1,80 @@
-//! Typing of calls to built-in and user-defined functions, vector literals, and component access.
+//! Typing of user/built-in function dispatch, vector products, vector/list literals, and indexing.
 //! Inputs: `&Expr` nodes and their parts; outputs: `Typing` and pushed `Diagnostic`s.
 
 use crate::ast::{Expr, Ident};
 use crate::declarations::unresolved;
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
-use crate::functions::{lookup, Function, Operator};
-use crate::geometry::Geometry;
+use crate::functions::{lookup, Function};
 use crate::infer::{literal_number, Inference};
 use crate::parse_type::MAX_COMPONENTS;
-use crate::types::{Shape, Typing};
+use crate::span::Span;
+use crate::types::{Shape, Typing, ValueType};
 use crate::units::Dimension;
 
-/// The operand and result shape of vector calculus in three dimensions.
-const VEC3: Shape = Shape::Vector(3);
+pub(crate) const VEC3: Shape = Shape::Vector(3);
+pub(crate) const DIMLESS: Typing = Typing::scalar(Some(Dimension::DIMENSIONLESS));
 
 impl Inference<'_> {
     pub fn call(&mut self, expr: &Expr, function: &Ident, args: &[Expr]) -> Typing {
-        let builtin = lookup(&function.name);
-        let signature = self.context.functions.get(function.name.as_str());
-        let arity = match (builtin, signature) {
-            (Some(builtin), _) => Some(builtin.arity()),
-            (None, Some(signature)) => Some(signature.params.len()),
-            (None, None) => None,
-        };
-        let types: Vec<_> = args.iter().map(|arg| self.infer(arg)).collect();
-        let Some(arity) = arity else {
+        if let Some(builtin) = lookup(&function.name) {
+            let (min, max) = builtin.arity_range();
+            if args.len() < min || args.len() > max {
+                for arg in args {
+                    self.infer(arg);
+                }
+                let expected = if min == max {
+                    format!("{min} argument{}", if min == 1 { "" } else { "s" })
+                } else {
+                    format!("{min} to {max} arguments")
+                };
+                return self.invalid(
+                    expr,
+                    format!("`{}` takes {expected}, found {}", function.name, args.len()),
+                );
+            }
+            return self.builtin_call(expr, function, builtin, args);
+        }
+        let Some(signature) = self.context.functions.get(function.name.as_str()) else {
+            for arg in args {
+                self.infer(arg);
+            }
             let error = unresolved(&function.name, "function");
             self.diagnostics.push(Diagnostic::new(error, function.span));
             return Typing::Unknown;
         };
+        let arity = signature.params.len();
         if arity != args.len() {
+            for arg in args {
+                self.infer(arg);
+            }
             let plural = if arity == 1 { "" } else { "s" };
-            let (name, count) = (&function.name, args.len());
-            let reason = format!("`{name}` takes {arity} argument{plural}, found {count}");
+            let reason = format!(
+                "`{}` takes {arity} argument{plural}, found {}",
+                function.name,
+                args.len()
+            );
             return self.invalid(expr, reason);
         }
-        match (builtin, args, types.as_slice()) {
-            (Some(builtin), [arg], [ty]) => self.unary_call(expr, function, builtin, arg, *ty),
-            (Some(builtin), [lhs, rhs], [a, b]) => {
-                self.vector_product(expr, function, builtin, (lhs, *a), (rhs, *b))
+        let params: Vec<_> = signature
+            .decl
+            .params
+            .iter()
+            .zip(&signature.params)
+            .map(|(p, t)| (p.name.name.as_str(), Typing::from(t.as_ref())))
+            .collect();
+        let ret = Typing::from(signature.returns.as_ref());
+        for ((pname, expected), arg) in params.iter().zip(args) {
+            let found = self.infer_expected(arg, Some(expected));
+            if expected.unify(&found).is_none() {
+                let operation = format!("argument {pname} of {}", function.name);
+                self.conflict(&operation, expected, &found, arg.span);
             }
-            _ => self.user_call(function, args, &types),
         }
+        ret
     }
 
-    fn user_call(&mut self, function: &Ident, args: &[Expr], types: &[Typing]) -> Typing {
-        let functions = self.context.functions;
-        let Some(signature) = functions.get(function.name.as_str()) else {
-            return Typing::Unknown;
-        };
-        let params = signature.decl.params.iter().zip(&signature.params);
-        for ((param, expected), (arg, found)) in params.zip(args.iter().zip(types)) {
-            let expected = Typing::from(*expected);
-            if expected.unify(*found).is_none() {
-                let operation = format!("argument {} of {}", param.name.name, function.name);
-                self.conflict(&operation, expected, *found, arg.span);
-            }
-        }
-        Typing::from(signature.returns)
-    }
-
-    fn unary_call(
-        &mut self,
-        expr: &Expr,
-        function: &Ident,
-        builtin: Function,
-        arg: &Expr,
-        ty: Typing,
-    ) -> Typing {
-        let name = function.name.as_str();
-        match builtin {
-            Function::Transcendental(_) => {
-                let number = Typing::scalar(Some(Dimension::DIMENSIONLESS));
-                if number.unify(ty).is_none() {
-                    self.conflict(name, number, ty, arg.span);
-                }
-                number
-            }
-            Function::Abs => match self.scalar(name, ty, arg.span) {
-                Some(dimension) => Typing::scalar(dimension),
-                None => Typing::Unknown,
-            },
-            Function::Sqrt => {
-                let Some(dimension) = self.scalar(name, ty, arg.span) else {
-                    return Typing::Unknown;
-                };
-                let exponents = dimension.unwrap_or_default().exponents();
-                if exponents.iter().any(|exponent| exponent % 2 != 0) {
-                    let dimension = dimension.unwrap_or_default();
-                    let reason = format!("`{dimension}` has no square root dimension");
-                    return self.invalid(expr, reason);
-                }
-                let root = |_| Some(Dimension::new(exponents.map(|exponent| exponent / 2)));
-                self.derived(expr, Shape::Scalar, dimension, root)
-            }
-            Function::Derivative(operator, by) => {
-                let Some((shape, dimension)) = self.differentiate(name, operator, arg, ty) else {
-                    return Typing::Unknown;
-                };
-                self.derived(expr, shape, dimension, |d| d.checked_div(by))
-            }
-            Function::Norm => match ty {
-                Typing::Tensor(Shape::Vector(_), dimension) => Typing::scalar(dimension),
-                _ => self.expected_vector(name, "vector", arg, ty),
-            },
-            Function::Dot | Function::Cross => Typing::Unknown,
-        }
-    }
-
-    /// The shape of a derivative and the dimension of its argument, or `None` after reporting a mismatch.
-    fn differentiate(
-        &mut self,
-        name: &str,
-        operator: Operator,
-        arg: &Expr,
-        ty: Typing,
-    ) -> Option<(Shape, Option<Dimension>)> {
-        if ty == Typing::Unknown {
-            return None;
-        }
-        let line = self.geometry == Geometry::Line;
-        match (operator, ty) {
-            (Operator::Componentwise, Typing::Tensor(shape, dimension)) => Some((shape, dimension)),
-            (Operator::Grad, _) => {
-                let dimension = self.scalar(name, ty, arg.span)?;
-                Some((if line { Shape::Scalar } else { VEC3 }, dimension))
-            }
-            (Operator::Div, Typing::Tensor(VEC3, dimension)) => Some((Shape::Scalar, dimension)),
-            (Operator::Curl, Typing::Tensor(VEC3, dimension)) => Some((VEC3, dimension)),
-            (Operator::Div | Operator::Curl, Typing::Tensor(Shape::Scalar, dimension)) if line => {
-                Some((Shape::Scalar, dimension))
-            }
-            (Operator::Div | Operator::Curl, _) => {
-                self.conflict(name, Typing::Tensor(VEC3, None), ty, arg.span);
-                None
-            }
-            (Operator::Componentwise, _) => {
-                self.scalar(name, ty, arg.span);
-                None
-            }
-        }
-    }
-
-    /// `dot` and `cross`, whose dimension is the product of those of the operands.
-    fn vector_product(
+    pub(crate) fn vector_product(
         &mut self,
         expr: &Expr,
         function: &Ident,
@@ -155,12 +85,12 @@ impl Inference<'_> {
         let name = function.name.as_str();
         let cross = matches!(builtin, Function::Cross);
         let mut operands = Vec::new();
-        for (operand, ty) in [(lhs, left), (rhs, right)] {
+        for (operand, ty) in [(lhs, &left), (rhs, &right)] {
             match ty {
                 Typing::Unknown => {}
-                Typing::Tensor(VEC3, dimension) if cross => operands.push((VEC3, dimension)),
+                Typing::Tensor(VEC3, dimension) if cross => operands.push((VEC3, *dimension)),
                 Typing::Tensor(shape @ Shape::Vector(_), dimension) if !cross => {
-                    operands.push((shape, dimension));
+                    operands.push((*shape, *dimension));
                 }
                 _ => {
                     self.expected_vector(name, if cross { "vec3" } else { "vector" }, operand, ty);
@@ -171,8 +101,7 @@ impl Inference<'_> {
             return Typing::Unknown;
         };
         if a != b {
-            // Only the lengths matter, so that this is never a unit mismatch.
-            self.conflict(name, Typing::Tensor(*a, None), right, rhs.span);
+            self.conflict(name, &Typing::Tensor(*a, None), &right, rhs.span);
             return Typing::Unknown;
         }
         let shape = if cross { VEC3 } else { Shape::Scalar };
@@ -181,8 +110,8 @@ impl Inference<'_> {
         self.derived(expr, shape, Some(left), |left| left.checked_mul(right))
     }
 
-    fn expected_vector(&mut self, name: &str, expected: &str, arg: &Expr, ty: Typing) -> Typing {
-        if ty != Typing::Unknown {
+    pub(crate) fn expected_vector(&mut self, name: &str, expected: &str, arg: &Expr, ty: &Typing) -> Typing {
+        if *ty != Typing::Unknown {
             let error = ArcheError::TypeMismatch {
                 operation: name.to_owned(),
                 expected: expected.to_owned(),
@@ -193,56 +122,107 @@ impl Inference<'_> {
         Typing::Unknown
     }
 
-    /// `[a, b]` is a vector of scalars, or a matrix given by its rows.
+    pub fn list_literal(&mut self, expr: &Expr, items: &[Expr], elem: &Typing) -> Typing {
+        for item in items {
+            let found = self.infer_expected(item, Some(elem));
+            if elem.unify(&found).is_none() {
+                self.conflict("list literal", elem, &found, item.span);
+            }
+        }
+        if let Some(elem_vt) = elem.settled_concrete() {
+            self.record_type(expr.span, ValueType::List(Box::new(elem_vt)));
+        }
+        Typing::List(Some(Box::new(elem.clone())))
+    }
+
     pub fn vector(&mut self, expr: &Expr, items: &[Expr]) -> Typing {
+        if items.is_empty() {
+            return Typing::List(None);
+        }
         let mut common = Typing::Unknown;
         for item in items {
             let found = self.infer(item);
-            match common.unify(found) {
+            match common.unify(&found) {
                 Some(ty) => common = ty,
-                None => self.conflict("vector literal", common, found, item.span),
+                None => self.conflict("vector literal", &common, &found, item.span),
             }
-        }
-        let shape = match common {
-            Typing::Unknown => return Typing::Unknown,
-            Typing::Tensor(Shape::Scalar, _) => Shape::Vector(items.len()),
-            Typing::Tensor(Shape::Vector(cols), _) => Shape::Matrix(items.len(), cols),
-            Typing::Bool | Typing::Tensor(Shape::Matrix(..), _) => {
-                return self.invalid(
-                    expr,
-                    format!("a vector cannot have elements of type {common}"),
-                )
-            }
-        };
-        if shape.size() > MAX_COMPONENTS {
-            return self.invalid(expr, "too many components".to_owned());
         }
         match common {
-            Typing::Tensor(_, dimension) => Typing::Tensor(shape, dimension),
-            _ => Typing::Unknown,
+            Typing::Unknown => Typing::Unknown,
+            Typing::Tensor(Shape::Scalar, dim) => {
+                if items.len() > MAX_COMPONENTS {
+                    return self.invalid(expr, "too many components".to_owned());
+                }
+                if let Some(d) = dim {
+                    let elem_vt = ValueType::Scalar(d);
+                    for item in items { self.concretize(item, &elem_vt); }
+                    self.record_type(expr.span, ValueType::Vector(items.len(), d));
+                }
+                Typing::Tensor(Shape::Vector(items.len()), dim)
+            }
+            Typing::ZeroLit => Typing::Tensor(Shape::Vector(items.len()), None),
+            Typing::IntLit => {
+                let elem_vt = ValueType::Scalar(Dimension::DIMENSIONLESS);
+                for item in items { self.concretize(item, &elem_vt); }
+                self.record_type(expr.span, ValueType::Vector(items.len(), Dimension::DIMENSIONLESS));
+                Typing::Tensor(Shape::Vector(items.len()), Some(Dimension::DIMENSIONLESS))
+            }
+            Typing::Tensor(Shape::Vector(cols), dim) => {
+                let shape = Shape::Matrix(items.len(), cols);
+                if shape.size() > MAX_COMPONENTS {
+                    return self.invalid(expr, "too many components".to_owned());
+                }
+                if let Some(d) = dim {
+                    let row_vt = ValueType::Vector(cols, d);
+                    for item in items { self.concretize(item, &row_vt); }
+                    self.record_type(expr.span, ValueType::Matrix(items.len(), cols, d));
+                }
+                Typing::Tensor(shape, dim)
+            }
+            other => {
+                if let Some(elem_vt) = other.settled_concrete() {
+                    for item in items { self.concretize(item, &elem_vt); }
+                    self.record_type(expr.span, ValueType::List(Box::new(elem_vt)));
+                }
+                Typing::List(Some(Box::new(other)))
+            }
+        }
+    }
+
+    pub fn check_index_type(&mut self, span: Span, position: &Typing) {
+        let ok = *position == Typing::Int || DIMLESS.unify(position).is_some();
+        if !ok {
+            self.conflict("index", &Typing::Int, position, span);
         }
     }
 
     pub fn index(&mut self, expr: &Expr, base: &Expr, index: &Expr) -> Typing {
         let (ty, position) = (self.infer(base), self.infer(index));
-        let number = Typing::scalar(Some(Dimension::DIMENSIONLESS));
-        if number.unify(position).is_none() {
-            self.conflict("index", number, position, index.span);
+        self.check_index_type(index.span, &position);
+        if matches!(position, Typing::IntLit | Typing::ZeroLit) {
+            self.concretize(index, &ValueType::Int);
         }
-        let Typing::Tensor(shape, dimension) = ty else {
-            if ty == Typing::Bool {
-                return self.invalid(expr, "a bool has no components".to_owned());
-            }
-            return Typing::Unknown;
-        };
-        let Some((item, length)) = shape.item() else {
-            return self.invalid(expr, format!("{ty} has no components"));
-        };
         if let Some(value) = literal_number(index) {
-            if value.fract() != 0.0 || !(0.0..length as f64).contains(&value) {
-                return self.invalid(expr, format!("{shape} has no component {value}"));
+            if value.fract() != 0.0 || value < 0.0 {
+                return self.invalid(expr, format!("index {value} must be a non-negative integer"));
             }
         }
-        Typing::Tensor(item, dimension)
+        match ty {
+            Typing::Unknown => Typing::Unknown,
+            Typing::List(Some(elem)) => *elem,
+            Typing::List(None) => self.invalid(expr, "cannot index into an empty untyped list".to_owned()),
+            Typing::Tensor(shape, dimension) => {
+                let Some((item, length)) = shape.item() else {
+                    return self.invalid(expr, format!("{ty} has no components"));
+                };
+                if let Some(value) = literal_number(index) {
+                    if value >= length as f64 {
+                        return self.invalid(expr, format!("{shape} has no component {value}"));
+                    }
+                }
+                Typing::Tensor(item, dimension)
+            }
+            other => self.invalid(expr, format!("{other} has no components")),
+        }
     }
 }

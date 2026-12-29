@@ -5,8 +5,39 @@ mod parallel;
 
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyComplex, PyDict};
 use std::path::PathBuf;
+
+static FRACTION_TYPE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static ENCODE_FN: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static JSON_LOADS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static JSON_DUMPS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+static STDLIB_PATH: PyOnceLock<PathBuf> = PyOnceLock::new();
+
+fn fraction_type<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
+    FRACTION_TYPE
+        .get_or_try_init(py, || Ok(py.import("fractions")?.getattr("Fraction")?.unbind()))
+        .map(|obj| obj.bind(py))
+}
+
+fn encode_fn<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
+    ENCODE_FN
+        .get_or_try_init(py, || Ok(wrap_pyfunction!(_encode_value, py)?.into_any().unbind()))
+        .map(|obj| obj.bind(py))
+}
+
+fn json_loads<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
+    JSON_LOADS
+        .get_or_try_init(py, || Ok(py.import("json")?.getattr("loads")?.unbind()))
+        .map(|obj| obj.bind(py))
+}
+
+fn json_dumps<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
+    JSON_DUMPS
+        .get_or_try_init(py, || Ok(py.import("json")?.getattr("dumps")?.unbind()))
+        .map(|obj| obj.bind(py))
+}
 
 /// Return the version of the native kernel.
 #[pyfunction]
@@ -15,12 +46,6 @@ fn version() -> &'static str {
 }
 
 /// Parse and statically check one `.arc` program, given as a `str`.
-///
-/// Returns the verification report as a dict with the keys `status` ("Verified", "Conditional" or
-/// "Rejected"), `diagnostics`, `metrics`, `obligations`, `conservation`, `diagram_wires`,
-/// `system_equations`, and `reaction_networks`. An invalid program is reported in `diagnostics`, never raised. Imported modules
-/// are looked up in `search_paths`, in order, and then in the bundled standard library. The GIL is
-/// released while checking.
 #[pyfunction]
 #[pyo3(signature = (source, search_paths=None))]
 fn verify(
@@ -34,9 +59,6 @@ fn verify(
 }
 
 /// Parse and statically check a `list[str]` of `.arc` programs in parallel.
-///
-/// Returns one report per program, in input order, each equal to `verify(source, search_paths)`. The GIL is
-/// released while checking.
 #[pyfunction]
 #[pyo3(signature = (sources, search_paths=None))]
 fn verify_batch(
@@ -45,7 +67,6 @@ fn verify_batch(
     search_paths: Option<Vec<PathBuf>>,
 ) -> PyResult<Bound<'_, PyAny>> {
     let roots = search_roots(py, search_paths)?;
-    // Join serialized reports while the GIL is released so Python parses the batch in one call.
     let batch: serde_json::Result<String> = py.detach(|| {
         let reports = parallel::map_ordered(&sources, |s| report_json(s, &roots));
         let mut joined = String::from("[");
@@ -63,19 +84,19 @@ fn verify_batch(
 
 /// Verify a program and call its function `entry` with `inputs`, a dict by parameter name.
 ///
-/// An input is a number, a list of numbers, a list of rows, or a bool. It is dimensionless unless given as
-/// `{"value": ..., "unit": "m/s"}`; the `value` of an earlier outcome can be passed on as it is. Returns a dict with
-/// `value`, itself a dict with `kind`, `value` in SI base units and `dimension`, and with `diagnostics`. `value` is
-/// None if and only if there are diagnostics; errors in the program, its inputs or its run are never raised. The GIL is
-/// released while running.
+/// Supports plain Python numbers/lists/bools/`complex`/`Fraction`, unit-tagged dicts
+/// `{"value": ..., "unit": "m/s"}`, and full tagged `RuntimeValue` dicts (`Int`, `Rat`,
+/// `Complex`, `Tuple`, `List`, `Struct`, `Enum`). Previous `value` outputs round-trip as inputs.
+/// Optional `max_steps` overrides the default execution fuel cap. The GIL is released while running.
 #[pyfunction]
-#[pyo3(signature = (source, entry, inputs=None, search_paths=None))]
+#[pyo3(signature = (source, entry, inputs=None, search_paths=None, max_steps=None))]
 fn run<'py>(
     py: Python<'py>,
     source: String,
     entry: String,
     inputs: Option<Bound<'py, PyAny>>,
     search_paths: Option<Vec<PathBuf>>,
+    max_steps: Option<usize>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let roots = search_roots(py, search_paths)?;
     let serialized = match inputs {
@@ -85,7 +106,9 @@ fn run<'py>(
     let outcome = py.detach(|| {
         let outcome = match serialized {
             Ok(inputs) => match arche_core::parse_inputs(&inputs) {
-                Ok(inputs) => arche_core::run_function(&source, &entry, &inputs, &roots),
+                Ok(inputs) => {
+                    arche_core::run_function_with_fuel(&source, &entry, &inputs, &roots, max_steps)
+                }
                 Err(errors) => arche_core::RunOutcome::failed(errors),
             },
             Err(reason) => arche_core::RunOutcome::failed(vec![
@@ -100,14 +123,46 @@ fn run<'py>(
     JsonLoader::new(py)?.load(outcome)
 }
 
+/// Converts Python `complex` and `fractions.Fraction` objects into tagged JSON dicts for `json.dumps`.
+#[pyfunction]
+fn _encode_value<'py>(py: Python<'py>, obj: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(c) = obj.cast::<PyComplex>() {
+        let inner = PyDict::new(py);
+        inner.set_item("re", c.real())?;
+        inner.set_item("im", c.imag())?;
+        let out = PyDict::new(py);
+        out.set_item("kind", "Complex")?;
+        out.set_item("value", inner)?;
+        return Ok(out.into_any());
+    }
+    let frac_ty = fraction_type(py)?;
+    if obj.is_instance(frac_ty)? {
+        let num = obj.getattr("numerator")?;
+        let den = obj.getattr("denominator")?;
+        let out = PyDict::new(py);
+        out.set_item("kind", "Rat")?;
+        if num.extract::<i64>().is_ok() && den.extract::<i64>().is_ok() {
+            out.set_item("value", (num, den))?;
+        } else {
+            out.set_item("value", (num.str()?, den.str()?))?;
+        }
+        return Ok(out.into_any());
+    }
+    Err(PyTypeError::new_err(format!(
+        "Object of type {} is not JSON serializable",
+        obj.get_type().name()?
+    )))
+}
+
 /// Serialises Python `inputs` with `allow_nan=False`, converting `ValueError`/`TypeError` into a reason string.
 fn dump_inputs<'py>(
     py: Python<'py>,
     inputs: Bound<'py, PyAny>,
 ) -> PyResult<Result<String, String>> {
-    let dumps = py.import("json")?.getattr("dumps")?;
+    let dumps = json_dumps(py)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("allow_nan", false)?;
+    kwargs.set_item("default", encode_fn(py)?)?;
     match dumps.call((inputs,), Some(&kwargs)) {
         Ok(dumped) => Ok(Ok(dumped.extract()?)),
         Err(error)
@@ -120,27 +175,25 @@ fn dump_inputs<'py>(
     }
 }
 
-/// The given search paths, followed by the bundled standard library.
 fn search_roots(py: Python<'_>, paths: Option<Vec<PathBuf>>) -> PyResult<Vec<PathBuf>> {
+    let stdlib = STDLIB_PATH
+        .get_or_try_init(py, || py.import("arche.library")?.getattr("STDLIB")?.extract())?;
     let mut roots = paths.unwrap_or_default();
-    roots.push(py.import("arche.library")?.getattr("STDLIB")?.extract()?);
+    roots.push(stdlib.clone());
     Ok(roots)
 }
 
-/// Verifies `source` and serialises the report; needs no GIL.
 fn report_json(source: &str, search_paths: &[PathBuf]) -> serde_json::Result<String> {
     serde_json::to_string(&arche_core::verify_source_with_paths(source, search_paths))
 }
 
-/// Python's `json.loads`, looked up once per call into this module.
-struct JsonLoader<'py>(Bound<'py, PyAny>);
+struct JsonLoader<'py>(&'py Bound<'py, PyAny>);
 
 impl<'py> JsonLoader<'py> {
     fn new(py: Python<'py>) -> PyResult<Self> {
-        py.import("json")?.getattr("loads").map(Self)
+        json_loads(py).map(Self)
     }
 
-    /// Builds the Python object for a serialised result, raising `RuntimeError` if serialising failed.
     fn load(&self, report: serde_json::Result<String>) -> PyResult<Bound<'py, PyAny>> {
         let text = report.map_err(|error| {
             PyRuntimeError::new_err(format!("cannot serialise the result: {error}"))

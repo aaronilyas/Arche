@@ -15,11 +15,17 @@ import arche
 _BASE_UNITS = ("m", "kg", "s", "A", "K", "mol", "cd")
 
 
-def _format_dimension(exponents: Sequence[int] | None) -> str:
+def _format_dimension(exponents: Sequence[int | Sequence[int]] | None) -> str:
     if exponents is None:
-        return "bool"
-    num = [f"{u}^{e}" if e != 1 else u for u, e in zip(_BASE_UNITS, exponents) if e > 0]
-    den = [f"{u}^{-e}" if e != -1 else u for u, e in zip(_BASE_UNITS, exponents) if e < 0]
+        return "none"
+    num: list[str] = []
+    den: list[str] = []
+    for u, raw in zip(_BASE_UNITS, exponents):
+        n, d = (raw[0], raw[1]) if isinstance(raw, (list, tuple)) else (raw, 1)
+        if n > 0:
+            num.append(u if (n == 1 and d == 1) else f"{u}^{n}" if d == 1 else f"{u}^({n}/{d})")
+        elif n < 0:
+            den.append(u if (n == -1 and d == 1) else f"{u}^{-n}" if d == 1 else f"{u}^({-n}/{d})")
     if not num and not den:
         return "1"
     top = "*".join(num) if num else "1"

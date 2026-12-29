@@ -49,6 +49,8 @@ pub(crate) enum TokenKind {
     DotDot,
     #[token("->")]
     Arrow,
+    #[token("=>")]
+    FatArrow,
     #[token("<->")]
     BiArrow,
     #[token("+")]
@@ -59,6 +61,18 @@ pub(crate) enum TokenKind {
     Star,
     #[token("/")]
     Slash,
+    #[token("%")]
+    Percent,
+    #[token("+=")]
+    PlusEq,
+    #[token("-=")]
+    MinusEq,
+    #[token("*=")]
+    StarEq,
+    #[token("/=")]
+    SlashEq,
+    #[token("%=")]
+    PercentEq,
     #[token("^")]
     Caret,
     #[token("=")]

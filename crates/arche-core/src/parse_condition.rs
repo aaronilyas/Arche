@@ -159,10 +159,15 @@ fn may_be_condition(expr: &Expr) -> bool {
         ExprKind::Bool(_)
             | ExprKind::Symbol(_)
             | ExprKind::Call { .. }
+            | ExprKind::MethodCall(_)
+            | ExprKind::Field(_)
+            | ExprKind::TupleIndex { .. }
             | ExprKind::Not(_)
             | ExprKind::Compare { .. }
             | ExprKind::Logic { .. }
             | ExprKind::If(_)
+            | ExprKind::Match(_)
+            | ExprKind::Block(_)
     )
 }
 

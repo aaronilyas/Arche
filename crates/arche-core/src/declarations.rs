@@ -9,6 +9,7 @@ use crate::regime::{violation_error, ValidityEnvelope, Verdict};
 use crate::scope::{Binding, Scope};
 use crate::signature::Context;
 use crate::span::Span;
+use crate::type_defs::TypeDefs;
 use crate::types::{Typing, ValueType};
 use crate::units::Dimension;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,12 +35,13 @@ pub type Traits<'a> = BTreeMap<&'a str, Vec<Declared<'a>>>;
 pub fn resolve_traits<'a>(
     source: &str,
     program: &'a Program,
+    types: &TypeDefs,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Traits<'a> {
     let mut traits = Traits::new();
     for item in &program.items {
         if let Item::Trait(decl) = item {
-            let quantities = declare(source, &decl.quantities, diagnostics);
+            let quantities = declare(source, &decl.quantities, types, diagnostics);
             traits.entry(&decl.name.name).or_insert(quantities);
         }
     }
@@ -117,9 +119,9 @@ pub fn unit_dimension(
 }
 
 /// The error for declaring `name` again with another type.
-pub fn redeclaration(name: &str, expected: ValueType, found: ValueType) -> ArcheError {
+pub fn redeclaration(name: &str, expected: &ValueType, found: &ValueType) -> ArcheError {
     let operation = format!("declaration of {name}");
-    Typing::from(expected).conflict(&operation, Typing::from(found))
+    Typing::from(expected).conflict(&operation, &Typing::from(found))
 }
 
 /// The error for a `name` that is not a known `expected`, such as a field or a port.
@@ -134,13 +136,14 @@ pub fn unresolved(name: &str, expected: &str) -> ArcheError {
 fn declare<'a>(
     source: &str,
     quantities: &'a [QuantityDecl],
+    types: &TypeDefs,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<Declared<'a>> {
     report_duplicates("quantity", quantities.iter().map(|q| &q.name), diagnostics);
     let mut seen = BTreeMap::new();
     let mut declared = Vec::new();
     for quantity in quantities {
-        let ty = ValueType::resolve(source, &quantity.ty, diagnostics);
+        let ty = ValueType::resolve(source, &quantity.ty, types, diagnostics);
         if seen.insert(&quantity.name.name, ()).is_none() {
             declared.push((&quantity.name, ty));
         }
@@ -167,7 +170,7 @@ fn compose(
             add(&mut scope, quantity, reference.span, diagnostics);
         }
     }
-    for quantity in declare(context.source, &decl.quantities, diagnostics) {
+    for quantity in declare(context.source, &decl.quantities, context.types, diagnostics) {
         add(&mut scope, &quantity, quantity.0.span, diagnostics);
     }
 
@@ -208,16 +211,16 @@ fn compose(
 
 /// Adds a quantity to a field's scope; a conflict with an earlier declaration is reported at `at`.
 fn add(scope: &mut Scope, (name, ty): &Declared, at: Span, diagnostics: &mut Vec<Diagnostic>) {
-    let Some(symbol) = scope.symbols.get(&name.name).copied() else {
-        scope.declare(&name.name, *ty, &[Binding::Symbolic], name.span);
+    let Some(symbol) = scope.symbols.get(&name.name).cloned() else {
+        scope.declare(&name.name, ty.clone(), &[Binding::Symbolic], name.span);
         return;
     };
-    match (symbol.ty, *ty) {
+    match (&symbol.ty, ty) {
         (Some(expected), Some(found)) if expected != found => {
             let error = redeclaration(&name.name, expected, found);
             diagnostics.push(Diagnostic::new(error, at).with_related(symbol.span));
         }
-        (None, Some(_)) => scope.declare(&name.name, *ty, &[Binding::Symbolic], symbol.span),
+        (None, Some(_)) => scope.declare(&name.name, ty.clone(), &[Binding::Symbolic], symbol.span),
         _ => {}
     }
 }

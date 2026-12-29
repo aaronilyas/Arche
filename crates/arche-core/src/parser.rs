@@ -49,10 +49,12 @@ impl Parser<'_> {
                 TokenKind::Diagram => self.diagram_decl().map(Item::Diagram),
                 _ if self.at_word("import") => self.import_decl().map(Item::Import),
                 _ if self.at_word("fn") => self.fn_decl().map(Item::Function),
+                _ if self.at_word("struct") => self.struct_decl().map(Item::Struct),
+                _ if self.at_word("enum") => self.enum_decl().map(Item::Enum),
                 _ if self.at_word("molecule") => self.molecule_decl().map(Item::Molecule),
                 _ if self.at_word("network") => self.network_decl().map(Item::Network),
                 _ => self.unexpected(
-                    "`import`, `trait`, `field`, `system`, `diagram`, `molecule`, `network` or `fn`",
+                    "`import`, `trait`, `field`, `system`, `diagram`, `molecule`, `network`, `struct`, `enum` or `fn`",
                 ),
             };
             match item {

@@ -1,27 +1,25 @@
-//! Syntax nodes of the executable part of the language: imports, type annotations, functions, blocks, and statements.
-//! Inputs: constructed by `parser::parse`; outputs: `ImportDecl`, `TypeExpr`, `FnDecl`, `Block`, `Stmt`, and node walks.
+//! Syntax nodes of the executable language: imports, types, structs, enums, functions, patterns, blocks, statements.
+//! Inputs: constructed by parser modules; outputs: `ImportDecl`, `TypeExpr`, `StructDecl`, `EnumDecl`, `FnDecl`, `Block`, `Stmt`.
 
-use crate::ast::{Expr, ExprKind, Ident, UnitExpr};
+use crate::ast::{BinaryOp, Expr, Ident, UnitExpr};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 
 /// `import a::b;` — makes all declarations of the module `a/b.arc` visible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportDecl {
-    /// Non-empty.
     pub path: Vec<Ident>,
     pub span: Span,
 }
 
 impl ImportDecl {
-    /// The module's name as written: `a::b`.
     pub fn module(&self) -> String {
         let names: Vec<_> = self.path.iter().map(|ident| ident.name.as_str()).collect();
         names.join("::")
     }
 }
 
-/// `m/s`, `vec3<m/s>`, `vec<4, m>`, `mat3<1>`, `mat<2, 3, m>` or `bool`.
+/// Type annotations: units, `vec3<m/s>`, `mat<2, 3, m>`, `bool`, `int`, `rat`, `complex<U>`, `(T1, T2)`, `List<T>`, or named struct/enum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypeExpr {
     pub kind: TypeKind,
@@ -30,6 +28,7 @@ pub struct TypeExpr {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeKind {
+    /// Unit expression, or a single bare identifier that may resolve to a declared `struct`/`enum`.
     Scalar(UnitExpr),
     Vector {
         length: usize,
@@ -41,6 +40,41 @@ pub enum TypeKind {
         unit: UnitExpr,
     },
     Bool,
+    Int,
+    Rat,
+    Complex(UnitExpr),
+    Tuple(Vec<TypeExpr>),
+    List(Box<TypeExpr>),
+}
+
+/// `struct Name { field: type, ... }`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructDecl {
+    pub name: Ident,
+    pub fields: Vec<StructField>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StructField {
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+/// `enum Name { Variant, Variant(T1, T2), ... }`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumDecl {
+    pub name: Ident,
+    pub variants: Vec<EnumVariantDecl>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnumVariantDecl {
+    pub name: Ident,
+    pub fields: Vec<TypeExpr>,
+    pub span: Span,
 }
 
 /// `fn name(param: type, ...) -> type { ... }` — a pure function.
@@ -76,21 +110,97 @@ pub struct Branches {
 }
 
 impl Branches {
-    /// Both blocks, or just the first without an `else`.
     pub fn blocks(&self) -> impl Iterator<Item = &Block> {
         std::iter::once(&self.then).chain(&self.otherwise)
     }
+}
 
-    fn walk<'a>(
-        &'a self,
-        visit: &mut dyn FnMut(&'a Expr),
-        annotation: &mut dyn FnMut(&'a TypeExpr),
-    ) {
-        self.condition.walk(visit, annotation);
-        for block in self.blocks() {
-            block.walk(visit, annotation);
+/// Binding target of a `let` statement: a single name or a tuple destructuring `(a, b, ...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LetTarget {
+    Ident(Ident),
+    Tuple(Vec<Ident>),
+}
+
+/// L-value of an assignment statement: `x`, `xs[i]`, or `s.field`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum AssignTarget {
+    Var(Ident),
+    Index { name: Ident, index: Box<Expr> },
+    Field { name: Ident, field: Ident },
+}
+
+impl AssignTarget {
+    pub fn var_ident(&self) -> &Ident {
+        match self {
+            Self::Var(id) | Self::Index { name: id, .. } | Self::Field { name: id, .. } => id,
         }
     }
+}
+
+/// Source iterated by a `for` loop: integer/scalar range `start..end` or a list/vector collection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ForSource {
+    Range { start: Box<Expr>, end: Box<Expr> },
+    Iterable(Box<Expr>),
+}
+
+/// Match arm pattern on enums, ints, bools, or wildcard/catch-all binding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pattern {
+    Wildcard,
+    Int(i64),
+    Bool(bool),
+    Ident(Ident),
+    EnumVariant {
+        enum_name: Ident,
+        variant: Ident,
+        bindings: Vec<Ident>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub span: Span,
+}
+
+/// Boxed payload for `receiver.method(args)` to keep `ExprKind` stack-compact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MethodCallExpr {
+    pub receiver: Expr,
+    pub method: Ident,
+    pub args: Vec<Expr>,
+}
+
+/// Boxed payload for `Name { field: expr, ... }` to keep `ExprKind` stack-compact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StructLitExpr {
+    pub name: Ident,
+    pub fields: Vec<(Ident, Expr)>,
+}
+
+/// Boxed payload for `Enum::Variant(args...)` to keep `ExprKind` stack-compact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnumVariantExpr {
+    pub enum_name: Ident,
+    pub variant: Ident,
+    pub args: Vec<Expr>,
+}
+
+/// Boxed payload for `match scrutinee { arms... }` to keep `ExprKind` stack-compact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MatchExpr {
+    pub scrutinee: Expr,
+    pub arms: Vec<MatchArm>,
+}
+
+/// Boxed payload for `base.field` to keep `ExprKind` stack-compact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldExpr {
+    pub base: Expr,
+    pub field: Ident,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,102 +211,34 @@ pub struct Stmt {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StmtKind {
-    /// `let mut? name (: type)? = value;`
     Let {
-        name: Ident,
+        target: LetTarget,
         mutable: bool,
         ty: Option<TypeExpr>,
         value: Expr,
     },
-    /// `name = value;`
-    Assign { name: Ident, value: Expr },
-    /// `if condition { ... } else { ... }` without a value.
+    Assign {
+        target: AssignTarget,
+        op: Option<BinaryOp>,
+        value: Expr,
+    },
     If(Box<Branches>),
-    /// `for counter in start..end { ... }`
-    For {
-        counter: Ident,
-        start: Expr,
-        end: Expr,
+    While {
+        condition: Expr,
         body: Block,
     },
-    /// `return value;`
+    For {
+        counter: Ident,
+        source: ForSource,
+        body: Block,
+    },
+    Match {
+        scrutinee: Expr,
+        arms: Vec<MatchArm>,
+    },
+    /// Effectful call statement such as `xs.push(v);` or `push(xs, v);`.
+    Expr(Expr),
+    Break,
+    Continue,
     Return(Expr),
-}
-
-impl Block {
-    /// Whether every path through the block ends in a `return`.
-    pub fn diverges(&self) -> bool {
-        self.statements
-            .iter()
-            .any(|statement| match &statement.kind {
-                StmtKind::Return(_) => true,
-                StmtKind::If(branches) => {
-                    branches.otherwise.is_some() && branches.blocks().all(Self::diverges)
-                }
-                _ => false,
-            })
-    }
-
-    /// Calls `visit` on every expression in the block, and `annotation` on every type annotation.
-    pub fn walk<'a>(
-        &'a self,
-        visit: &mut dyn FnMut(&'a Expr),
-        annotation: &mut dyn FnMut(&'a TypeExpr),
-    ) {
-        for statement in &self.statements {
-            match &statement.kind {
-                StmtKind::Let { ty, value, .. } => {
-                    ty.iter().for_each(&mut *annotation);
-                    value.walk(visit, annotation);
-                }
-                StmtKind::Assign { value, .. } | StmtKind::Return(value) => {
-                    value.walk(visit, annotation);
-                }
-                StmtKind::If(branches) => branches.walk(visit, annotation),
-                StmtKind::For {
-                    start, end, body, ..
-                } => {
-                    start.walk(visit, annotation);
-                    end.walk(visit, annotation);
-                    body.walk(visit, annotation);
-                }
-            }
-        }
-        if let Some(tail) = &self.tail {
-            tail.walk(visit, annotation);
-        }
-    }
-}
-
-impl Expr {
-    /// Calls `visit` on this expression and everything nested in it, and `annotation` on every type annotation.
-    pub fn walk<'a>(
-        &'a self,
-        visit: &mut dyn FnMut(&'a Expr),
-        annotation: &mut dyn FnMut(&'a TypeExpr),
-    ) {
-        visit(self);
-        match &self.kind {
-            ExprKind::Literal { .. } | ExprKind::Bool(_) | ExprKind::Symbol(_) => {}
-            ExprKind::Neg(inner) | ExprKind::Not(inner) | ExprKind::Pow { base: inner, .. } => {
-                inner.walk(visit, annotation);
-            }
-            ExprKind::Binary { lhs, rhs, .. }
-            | ExprKind::Compare { lhs, rhs, .. }
-            | ExprKind::Logic { lhs, rhs, .. }
-            | ExprKind::Index {
-                base: lhs,
-                index: rhs,
-            } => {
-                lhs.walk(visit, annotation);
-                rhs.walk(visit, annotation);
-            }
-            ExprKind::Call { args: items, .. } | ExprKind::Vector(items) => {
-                for item in items {
-                    item.walk(visit, annotation);
-                }
-            }
-            ExprKind::If(branches) => branches.walk(visit, annotation),
-        }
-    }
 }

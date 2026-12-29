@@ -1,12 +1,14 @@
-//! Parsing of `import` and `fn` items, blocks, and statements.
+//! Parsing of `import` and `fn` items, blocks, `if`, `match`, `while`, and `for` statements.
 //! Input: tokens from a `Parser`; outputs: `Parsed<ImportDecl>`, `Parsed<FnDecl>`, and `Parsed<Block>`.
 
-use crate::ast::{Block, Branches, Expr, ExprKind, FnDecl, FnParam, ImportDecl, Stmt, StmtKind};
+use crate::ast::{
+    Block, Branches, Expr, ExprKind, FnDecl, FnParam, ForSource, ImportDecl, MatchArm, MatchExpr,
+    Stmt, StmtKind,
+};
 use crate::cursor::{Parsed, Parser};
 use crate::lexer::TokenKind;
 
 impl Parser<'_> {
-    /// Parses `import name ('::' name)* ';'` at the word `import`.
     pub fn import_decl(&mut self) -> Parsed<ImportDecl> {
         let start = self.bump().span;
         let mut path = vec![self.ident("a module path such as `core::traits`")?];
@@ -18,7 +20,6 @@ impl Parser<'_> {
         Ok(ImportDecl { path, span })
     }
 
-    /// Parses `fn name '(' (name ':' type),* ')' '->' type block` at the word `fn`.
     pub fn fn_decl(&mut self) -> Parsed<FnDecl> {
         let start = self.bump().span;
         let name = self.ident("a function name")?;
@@ -46,15 +47,23 @@ impl Parser<'_> {
         })
     }
 
-    /// Parses `'{' statement* expression? '}'`.
-    fn block(&mut self) -> Parsed<Block> {
+    pub(crate) fn block(&mut self) -> Parsed<Block> {
         self.nested(|p| {
             let start = p.expect(TokenKind::LBrace, "`{`")?.span;
             let mut statements = Vec::new();
             let mut tail = None;
+            let prev = p.struct_lit_allowed;
+            p.struct_lit_allowed = true;
             while tail.is_none() && !p.at(TokenKind::RBrace) {
-                tail = p.step(&mut statements)?.map(Box::new);
+                match p.step(&mut statements) {
+                    Ok(t) => tail = t.map(Box::new),
+                    Err(e) => {
+                        p.struct_lit_allowed = prev;
+                        return Err(e);
+                    }
+                }
             }
+            p.struct_lit_allowed = prev;
             p.expect(TokenKind::RBrace, "`}`")?;
             Ok(Block {
                 statements,
@@ -64,13 +73,22 @@ impl Parser<'_> {
         })
     }
 
-    /// Parses one statement into `statements`, or returns the expression that ends the block.
     fn step(&mut self, statements: &mut Vec<Stmt>) -> Parsed<Option<Expr>> {
         let start = self.peek().span;
         let kind = if self.at_word("let") {
             self.let_statement()?
+        } else if self.at_word("while") {
+            self.while_statement()?
         } else if self.at_word("for") {
             self.for_statement()?
+        } else if self.at_word("break") {
+            self.bump();
+            self.expect(TokenKind::Semi, "`;` after `break`")?;
+            StmtKind::Break
+        } else if self.at_word("continue") {
+            self.bump();
+            self.expect(TokenKind::Semi, "`;` after `continue`")?;
+            StmtKind::Continue
         } else if self.at_word("return") {
             self.bump();
             let value = self.expression()?;
@@ -78,47 +96,20 @@ impl Parser<'_> {
             StmtKind::Return(value)
         } else if self.at_word("if") {
             return self.if_step(statements);
-        } else if self.at(TokenKind::Ident) && self.next_is(TokenKind::Assign) {
-            let name = self.ident("a variable name")?;
-            self.bump();
-            let value = self.expression()?;
-            self.expect(TokenKind::Semi, "an operator or `;` after assignment")?;
-            StmtKind::Assign { name, value }
+        } else if self.at_word("match") {
+            return self.match_step(statements);
         } else {
-            let value = self.expression()?;
-            if self.at(TokenKind::Semi) {
-                let message =
-                    "an expression has no effect as a statement; drop the `;` to make it \
-                               the block's value, or use `let` or `return`";
-                return self.fail(message, self.peek().span);
-            }
-            return Ok(Some(value));
+            return self.expr_or_assign_step(start, statements);
         };
-        let span = self.span_from(start);
-        statements.push(Stmt { kind, span });
+        statements.push(Stmt { kind, span: self.span_from(start) });
         Ok(None)
     }
 
-    fn let_statement(&mut self) -> Parsed<StmtKind> {
+    fn while_statement(&mut self) -> Parsed<StmtKind> {
         self.bump();
-        let mutable = self.at_word("mut") && self.next_is(TokenKind::Ident);
-        if mutable {
-            self.bump();
-        }
-        let name = self.ident("a variable name")?;
-        let ty = match self.eat(TokenKind::Colon) {
-            true => Some(self.type_expr()?),
-            false => None,
-        };
-        self.expect(TokenKind::Assign, "`=` and the variable's value")?;
-        let value = self.expression()?;
-        self.expect(TokenKind::Semi, "an operator or `;` after `let`")?;
-        Ok(StmtKind::Let {
-            name,
-            mutable,
-            ty,
-            value,
-        })
+        let condition = self.without_struct_lit(Self::expression)?;
+        let body = self.block()?;
+        Ok(StmtKind::While { condition, body })
     }
 
     fn for_statement(&mut self) -> Parsed<StmtKind> {
@@ -128,77 +119,76 @@ impl Parser<'_> {
             return self.unexpected("`in` after counter name");
         }
         self.bump();
-        let start = self.arithmetic()?;
-        self.expect(TokenKind::DotDot, "`..` and the end of the range")?;
-        let end = self.arithmetic()?;
+        let first = self.without_struct_lit(Self::arithmetic)?;
+        let source = if self.eat(TokenKind::DotDot) {
+            let end = self.without_struct_lit(Self::arithmetic)?;
+            ForSource::Range { start: Box::new(first), end: Box::new(end) }
+        } else {
+            ForSource::Iterable(Box::new(first))
+        };
         let body = self.block()?;
-        Ok(StmtKind::For {
-            counter,
-            start,
-            end,
-            body,
-        })
+        Ok(StmtKind::For { counter, source, body })
     }
 
-    /// An `if` that ends a block and has a value is the block's value.
     fn if_step(&mut self, statements: &mut Vec<Stmt>) -> Parsed<Option<Expr>> {
         let start = self.peek().span;
         let branches = Box::new(self.branches()?);
         let span = self.span_from(start);
         if has_value(&branches) && self.at(TokenKind::RBrace) {
-            let kind = ExprKind::If(branches);
-            return Ok(Some(Expr { kind, span }));
+            return Ok(Some(Expr { kind: ExprKind::If(branches), span }));
         }
-        let kind = StmtKind::If(branches);
-        statements.push(Stmt { kind, span });
+        statements.push(Stmt { kind: StmtKind::If(branches), span });
         Ok(None)
     }
 
-    /// Parses `if condition block (else (block | if ...))?` at the word `if`.
+    fn match_step(&mut self, statements: &mut Vec<Stmt>) -> Parsed<Option<Expr>> {
+        let start = self.peek().span;
+        let (scrutinee, arms) = self.match_parts()?;
+        let span = self.span_from(start);
+        if match_has_value(&arms) && self.at(TokenKind::RBrace) {
+            return Ok(Some(Expr { kind: ExprKind::Match(Box::new(MatchExpr { scrutinee, arms })), span }));
+        }
+        self.eat(TokenKind::Semi);
+        statements.push(Stmt { kind: StmtKind::Match { scrutinee, arms }, span });
+        Ok(None)
+    }
+
     pub fn branches(&mut self) -> Parsed<Branches> {
         self.nested(|p| {
             p.bump();
-            let condition = p.expression()?;
+            let condition = p.without_struct_lit(Self::expression)?;
             let then = p.block()?;
             let otherwise = if !p.at_word("else") {
                 None
             } else {
                 p.bump();
-                Some(match p.at_word("if") {
-                    true => p.else_if()?,
-                    false => p.block()?,
-                })
+                Some(if p.at_word("if") { p.else_if()? } else { p.block()? })
             };
-            Ok(Branches {
-                condition,
-                then,
-                otherwise,
-            })
+            Ok(Branches { condition, then, otherwise })
         })
     }
 
-    /// Parses the `if` of an `else if` as the block `{ if ... }`.
     fn else_if(&mut self) -> Parsed<Block> {
         let start = self.peek().span;
         let branches = Box::new(self.branches()?);
         let span = self.span_from(start);
-        let mut statements = Vec::new();
-        let mut tail = None;
+        let (mut statements, mut tail) = (Vec::new(), None);
         if has_value(&branches) {
-            let kind = ExprKind::If(branches);
-            tail = Some(Box::new(Expr { kind, span }));
+            tail = Some(Box::new(Expr { kind: ExprKind::If(branches), span }));
         } else {
-            let kind = StmtKind::If(branches);
-            statements.push(Stmt { kind, span });
+            statements.push(Stmt { kind: StmtKind::If(branches), span });
         }
-        Ok(Block {
-            statements,
-            tail,
-            span,
-        })
+        Ok(Block { statements, tail, span })
     }
 }
 
 fn has_value(branches: &Branches) -> bool {
     branches.blocks().any(|block| block.tail.is_some())
+}
+
+fn match_has_value(arms: &[MatchArm]) -> bool {
+    arms.iter().any(|arm| match &arm.body.kind {
+        ExprKind::Block(b) => b.tail.is_some(),
+        _ => true,
+    })
 }

@@ -5,16 +5,44 @@ from __future__ import annotations
 
 from typing import Any
 
-from sympy import Abs, Expr, I, S, cos, exp, log, sin, sqrt, tan, tanh
+from sympy import (
+    Abs,
+    Expr,
+    I,
+    Max,
+    Min,
+    S,
+    acos,
+    asin,
+    atan,
+    atan2,
+    ceiling,
+    cos,
+    cosh,
+    exp,
+    floor,
+    log,
+    sin,
+    sinh,
+    sqrt,
+    tan,
+    tanh,
+)
 
 from arche.oracles.signs import Undecided, nonzero, positive
 from arche.oracles.terms import Term, majorant, number, quantity, settle
 
 Env = dict[str, Term]
 
-_FUNCTIONS = {"exp": exp, "ln": log, "sin": sin, "cos": cos, "tan": tan, "tanh": tanh, "abs": Abs, "sqrt": sqrt}
+_FUNCTIONS = {
+    "exp": exp, "ln": log, "log10": lambda x: log(x, 10), "log2": lambda x: log(x, 2),
+    "sin": sin, "cos": cos, "tan": tan, "asin": asin, "acos": acos, "atan": atan,
+    "sinh": sinh, "cosh": cosh, "tanh": tanh, "abs": Abs, "sqrt": sqrt,
+    "floor": floor, "ceil": ceiling,
+}
+_BINARY_FUNCTIONS = {"atan2": atan2, "min": Min, "max": Max, "pow": lambda a, b: a**b}
 _DERIVATIVES = {"ddt", "grad", "div", "curl", "laplacian"}
-_SIGNS = {"Add": "+", "Sub": "-", "Mul": "*", "Div": "/", "Neg": "~"}
+_SIGNS = {"Add": "+", "Sub": "-", "Mul": "*", "Div": "/", "Mod": "%", "Neg": "~"}
 
 
 def is_opaque(name: str) -> bool:
@@ -46,6 +74,9 @@ def evaluate(code: list[Any], env: Env) -> Term:
         elif kind == "Call" and operand in _DERIVATIVES:
             # Opaque: one unknown per distinct argument code, whatever is known about the argument.
             result = _lookup(f"{operand}({_render(code[start:index])})", env)
+        elif kind == "Call" and operand in _BINARY_FUNCTIONS:
+            start, left = stack.pop()
+            result = _apply_binary(operand, settle(left), settle(term))
         elif kind == "Call":
             result = _apply(operand, settle(term))
         else:
@@ -94,14 +125,38 @@ def _apply(name: str, argument: Expr) -> Term:
         if not proven and positive(-argument, strict=True):
             raise Undefined(f"undefined operation: `{_shorten(argument)}` is never non-negative")
         _require(proven, argument, "is non-negative")
-    elif name == "ln":
+    elif name in ("ln", "log10", "log2"):
         proven = positive(argument, strict=True)
         if not proven and positive(-argument, strict=False):
             raise Undefined(f"undefined operation: `{_shorten(argument)}` is never positive")
         _require(proven, argument, "is positive")
     elif name == "tan":
         _require(nonzero(cos(argument)), cos(argument), "is nonzero")
+    elif name in ("asin", "acos"):
+        lo, hi = positive(argument + 1, strict=False), positive(1 - argument, strict=False)
+        if (not lo and positive(-argument - 1, strict=True)) or (not hi and positive(argument - 1, strict=True)):
+            raise Undefined(f"undefined operation: `{_shorten(argument)}` is outside [-1, 1]")
+        _require(lo, argument + 1, "is at least 0")
+        _require(hi, 1 - argument, "is at least 0")
     value = _FUNCTIONS[name](argument)
+    if value.has(S.NaN, S.ComplexInfinity, S.Infinity, S.NegativeInfinity, I):
+        raise Undecided(f"`{name}` has no finite real value")
+    return Term(value, majorant(value))
+
+
+def _apply_binary(name: str, left: Expr, right: Expr) -> Term:
+    if name == "pow":
+        if right.is_integer is True:
+            if positive(-right, strict=True):
+                _require(nonzero(left), left, "is nonzero")
+        else:
+            if positive(-left, strict=True):
+                raise Undefined(f"undefined operation: negative base `{_shorten(left)}` with non-integer exponent")
+            if left.is_zero and positive(-right, strict=True):
+                raise Undefined("undefined operation: 0 raised to a negative power")
+            if not (left.is_zero and positive(right, strict=False)):
+                _require(positive(left, strict=True), left, "is positive")
+    value = _BINARY_FUNCTIONS[name](left, right)
     if value.has(S.NaN, S.ComplexInfinity, S.Infinity, S.NegativeInfinity, I):
         raise Undecided(f"`{name}` has no finite real value")
     return Term(value, majorant(value))

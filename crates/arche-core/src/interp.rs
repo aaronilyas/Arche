@@ -1,29 +1,39 @@
-//! The interpreter for type-checked expressions, generic over the arithmetic: numbers when a program runs,
-//! symbolic terms when a system is lowered. Inputs: `&Expr`, `Context`, `Algebra`; output: `Outcome<Value<S>>`.
+//! Interpreter entry point for type-checked expressions, generic over `Algebra` (`Numeric` or `Symbolic`).
+//! Inputs: `&Expr`, `Context`, `Algebra`; output: `Outcome<Value<S>>`.
 
-use crate::algebra::{combine, Algebra, Outcome, Tensor, Value};
-use crate::ast::{CmpOp, Expr, ExprKind, LogicOp};
+use crate::algebra::{Algebra, Outcome, Tensor, Value};
+use crate::ast::{Expr, ExprKind, LogicOp};
 use crate::eval::Halt;
 use crate::geometry::Geometry;
+use crate::rational::Rat;
 use crate::signature::Context;
 use crate::span::Span;
-use crate::types::Shape;
+use crate::type_table::TypeTable;
+use crate::types::{Shape, ValueType};
 
-/// Deepest nesting of expressions, blocks, and calls while running, which bounds the use of the native stack.
+/// Deepest nesting of expressions, blocks, and calls while running, bounding native stack use.
 const MAX_DEPTH: usize = 300;
 
-/// Calls are evaluated in `interp_call`, and blocks and statements executed in `interp_block`.
+/// One local variable slot, carrying its runtime value and resolved static type when known.
+pub struct Local<'a, S> {
+    pub name: &'a str,
+    pub value: Value<S>,
+    pub ty: Option<ValueType>,
+}
+
+/// Calls live in `interp_call`/`interp_cast`, blocks/loops/assign in `interp_block`/`interp_loop`/`interp_assign`,
+/// composites/pow in `interp_expr`, typed arithmetic/complex/cmp in `interp_ops`/`interp_complex`/`interp_cmp`.
 pub struct Interpreter<'a, A: Algebra> {
     pub context: Context<'a>,
+    pub local_types: Option<&'a TypeTable>,
     pub algebra: A,
     pub geometry: Geometry,
-    /// The variables of all active calls, innermost last.
-    pub locals: Vec<(&'a str, Value<A::Scalar>)>,
-    /// Where the variables of the current call start.
+    pub locals: Vec<Local<'a, A::Scalar>>,
+    pub current_return: Option<ValueType>,
     pub frame: usize,
-    /// How many blocks are being executed; outside of all blocks, names are global.
     pub blocks: usize,
-    pub steps: usize,
+    remaining: usize,
+    pub max_steps: usize,
     depth: usize,
 }
 
@@ -31,23 +41,53 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
     pub const fn new(context: Context<'a>, algebra: A, geometry: Geometry) -> Self {
         Self {
             context,
+            local_types: None,
             algebra,
             geometry,
             locals: Vec::new(),
+            current_return: None,
             frame: 0,
             blocks: 0,
-            steps: 0,
+            remaining: A::MAX_STEPS,
+            max_steps: A::MAX_STEPS,
             depth: 0,
         }
     }
 
-    /// Evaluates `expr`, whose type must have been checked.
+    pub const fn with_local_types(mut self, types: &'a TypeTable) -> Self {
+        self.local_types = Some(types);
+        self
+    }
+
+    pub(crate) fn resolved_type(&self, span: Span) -> Option<&ValueType> {
+        self.local_types
+            .and_then(|t| t.get(span))
+            .or_else(|| self.context.expr_types.get(span))
+    }
+
+    pub(crate) fn push_local(&mut self, name: &'a str, value: Value<A::Scalar>, ty: Option<ValueType>) {
+        self.locals.push(Local { name, value, ty });
+    }
+
+    pub(crate) fn find_local(&self, name: &str) -> Option<&Local<'a, A::Scalar>> {
+        self.locals
+            .get(self.frame..)?
+            .iter()
+            .rev()
+            .find(|local| local.name == name)
+    }
+
+    pub const fn with_step_limit(mut self, max_steps: usize) -> Self {
+        self.max_steps = max_steps;
+        self.remaining = max_steps;
+        self
+    }
+
     pub fn eval(&mut self, expr: &'a Expr) -> Outcome<Value<A::Scalar>> {
         let result = self.nested(expr.span, |interpreter| interpreter.node(expr));
         self.settle(expr, result)
     }
 
-    /// Runs `inner` one level deeper, unless that is too deep.
     pub fn nested<T>(
         &mut self,
         span: Span,
@@ -63,8 +103,6 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
         result
     }
 
-    /// Lets the algebra replace a value it cannot express, unless it depends on local variables, and counts
-    /// the components of the result as steps.
     fn settle(
         &mut self,
         expr: &Expr,
@@ -76,28 +114,44 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             }
             result => result?,
         };
-        let size = match &value {
-            Value::Tensor(tensor) => tensor.items.len(),
-            Value::Bool(_) => 1,
+        let value = match self.resolved_type(expr.span).cloned() {
+            Some(target) => self.coerce_shallow(expr.span, value, &target)?,
+            None => value,
         };
-        self.charge(size, expr.span)?;
+        self.charge(value.step_size(), expr.span)?;
         Ok(value)
     }
 
-    /// Counts `steps` towards the limit.
     pub fn charge(&mut self, steps: usize, span: Span) -> Outcome<()> {
-        self.steps = self.steps.saturating_add(steps);
-        if self.steps <= A::MAX_STEPS {
+        if let Some(left) = self.remaining.checked_sub(steps) {
+            self.remaining = left;
             return Ok(());
         }
-        let reason = format!("the run needs more than {} steps", A::MAX_STEPS);
+        self.remaining = 0;
+        let reason = format!("the run needs more than {} steps", self.max_steps);
         Err(self.algebra.exhausted(span, reason))
     }
 
-    /// Only dispatches, as its stack frame is repeated at every level of nesting.
     fn node(&mut self, expr: &'a Expr) -> Outcome<Value<A::Scalar>> {
         match &expr.kind {
-            ExprKind::Literal { value, unit } => {
+            ExprKind::Literal { value, raw_int, unit } => {
+                if unit.is_none() {
+                    if let Some(n) = *raw_int {
+                        match self.resolved_type(expr.span) {
+                            Some(ValueType::Int) => return Ok(Value::Int(n)),
+                            Some(ValueType::Rat) => {
+                                return Ok(Value::Rat(Rat::from_int(i128::from(n))));
+                            }
+                            Some(ValueType::Complex(_)) => {
+                                return Ok(Value::Complex(
+                                    self.algebra.number(*value, expr.span),
+                                    self.algebra.number(0.0, expr.span),
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 let scalar = self.algebra.literal(expr, *value, unit.as_ref());
                 scalar.map(|scalar| Value::Tensor(Tensor::scalar(scalar)))
             }
@@ -106,29 +160,49 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             ExprKind::Neg(inner) => self.negate(expr, inner),
             ExprKind::Not(inner) => self.truth(inner).map(|value| Value::Bool(!value)),
             ExprKind::Binary { .. } => self.binary(expr),
-            ExprKind::Pow { base, exponent } => self.power(expr, base, *exponent),
+            ExprKind::Pow { base, exponent } => self.eval_pow(expr, base, exponent),
             ExprKind::Call { function, args } => self.call(expr, function, args),
-            ExprKind::Compare { op, lhs, rhs } => self.compare(*op, lhs, rhs).map(Value::Bool),
+            ExprKind::MethodCall(mc) => self.method_call(expr, &mc.receiver, &mc.method, &mc.args),
+            ExprKind::Compare { op, lhs, rhs } => {
+                let (a, b) = (self.eval(lhs)?, self.eval(rhs)?);
+                self.compare_values(*op, lhs, rhs, a, b).map(Value::Bool)
+            }
             ExprKind::Logic { .. } => self.logic(expr).map(Value::Bool),
             ExprKind::Vector(items) => self.vector(expr, items),
+            ExprKind::Tuple(items) => {
+                let vals = items.iter().map(|i| self.eval(i)).collect::<Outcome<_>>()?;
+                Ok(Value::Tuple(vals))
+            }
             ExprKind::Index { base, index } => self.index(expr, base, index),
+            ExprKind::TupleIndex { base, index } => self.tuple_index(expr, base, *index),
+            ExprKind::Field(f) => self.field_access(expr, &f.base, &f.field),
+            ExprKind::StructLit(sl) => self.struct_lit(&sl.name, &sl.fields),
+            ExprKind::EnumVariant(ev) => self.enum_variant(&ev.enum_name, &ev.variant, &ev.args),
             ExprKind::If(branches) => self.branch_value(expr, branches),
+            ExprKind::Match(m) => self.match_value(expr, &m.scrutinee, &m.arms),
+            ExprKind::Block(block) => self.block_value(expr, block),
         }
     }
 
     fn negate(&mut self, expr: &Expr, inner: &'a Expr) -> Outcome<Value<A::Scalar>> {
-        let operand = self.tensor(inner)?;
-        let negated = operand.map(|item| self.algebra.negate(expr, item));
-        negated.map(Value::Tensor)
+        match self.eval(inner)? {
+            Value::Int(n) => n
+                .checked_neg()
+                .map(Value::Int)
+                .ok_or_else(|| self.algebra.fail(expr.span, "integer overflow".to_owned())),
+            Value::Rat(r) => r
+                .neg()
+                .map(Value::Rat)
+                .ok_or_else(|| self.algebra.fail(expr.span, "rational overflow".to_owned())),
+            Value::Complex(re, im) => Ok(Value::Complex(
+                self.algebra.negate(expr, re)?,
+                self.algebra.negate(expr, im)?,
+            )),
+            Value::Tensor(t) => t.map(|item| self.algebra.negate(expr, item)).map(Value::Tensor),
+            _ => Err(self.ill_typed(expr.span)),
+        }
     }
 
-    fn power(&mut self, expr: &Expr, base: &'a Expr, by: i8) -> Outcome<Value<A::Scalar>> {
-        let base = self.tensor(base)?;
-        let power = base.map(|item| self.algebra.power(expr, item, by));
-        power.map(Value::Tensor)
-    }
-
-    /// Runs along `a + b + c + ...` without recursion, as such chains are the only way to nest deeply.
     fn binary(&mut self, expr: &'a Expr) -> Outcome<Value<A::Scalar>> {
         let mut chain = Vec::new();
         let mut first = expr;
@@ -137,19 +211,15 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             first = lhs;
         }
         let mut value = self.eval(first)?;
-        for (node, op, rhs) in chain.into_iter().rev() {
-            let Value::Tensor(lhs) = value else {
-                return Err(self.ill_typed(node.span));
-            };
-            let rhs = self.tensor(rhs)?;
-            let result = combine(&mut self.algebra, node, op, lhs, rhs);
-            value = self.settle(node, result.map(Value::Tensor))?;
+        let len = chain.len();
+        for (idx, (node, op, rhs)) in chain.into_iter().rev().enumerate() {
+            let rhs_val = self.eval(rhs)?;
+            let result = self.eval_binary_values(node, op, value, rhs_val);
+            value = if idx + 1 < len { self.settle(node, result)? } else { result? };
         }
         Ok(value)
     }
 
-    /// Runs along `a && b || c ...`. The right side is only evaluated if it matters, so that
-    /// `x != 0 && 1 / x > 2` is safe.
     fn logic(&mut self, expr: &'a Expr) -> Outcome<bool> {
         let mut chain = Vec::new();
         let mut first = expr;
@@ -167,9 +237,8 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
     }
 
     fn symbol(&mut self, expr: &'a Expr, name: &str) -> Outcome<Value<A::Scalar>> {
-        let locals = self.locals.get(self.frame..).unwrap_or_default();
-        match locals.iter().rev().find(|(local, _)| *local == name) {
-            Some((_, value)) => Ok(value.clone()),
+        match self.find_local(name) {
+            Some(local) => Ok(local.value.clone()),
             None => self.algebra.free(expr, name),
         }
     }
@@ -177,101 +246,33 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
     pub fn tensor(&mut self, expr: &'a Expr) -> Outcome<Tensor<A::Scalar>> {
         match self.eval(expr)? {
             Value::Tensor(tensor) => Ok(tensor),
-            Value::Bool(_) => Err(self.ill_typed(expr.span)),
+            _ => Err(self.ill_typed(expr.span)),
         }
     }
 
     pub fn truth(&mut self, expr: &'a Expr) -> Outcome<bool> {
         match self.eval(expr)? {
             Value::Bool(value) => Ok(value),
-            Value::Tensor(_) => Err(self.ill_typed(expr.span)),
-        }
-    }
-
-    /// Evaluates an integer: an index or the bound of a range.
-    pub fn integer(&mut self, expr: &'a Expr) -> Outcome<f64> {
-        let scalar = self.scalar(expr)?;
-        let value = self.algebra.concrete(expr, &scalar)?.value;
-        // Integers up to this size are exact.
-        if value.fract() != 0.0 || value.abs() > 9e15 {
-            return Err(self
-                .algebra
-                .fail(expr.span, format!("{value} is not an integer")));
-        }
-        Ok(value)
-    }
-
-    fn scalar(&mut self, expr: &'a Expr) -> Outcome<A::Scalar> {
-        let tensor = self.tensor(expr)?;
-        match (tensor.shape, tensor.items.into_iter().next()) {
-            (Shape::Scalar, Some(scalar)) => Ok(scalar),
             _ => Err(self.ill_typed(expr.span)),
         }
     }
 
-    fn compare(&mut self, op: CmpOp, lhs: &'a Expr, rhs: &'a Expr) -> Outcome<bool> {
-        match (self.eval(lhs)?, self.eval(rhs)?) {
-            (Value::Bool(a), Value::Bool(b)) => Ok((a == b) == (op == CmpOp::Eq)),
-            (Value::Tensor(a), Value::Tensor(b)) => {
-                let (Some(a), Some(b)) = (a.items.first(), b.items.first()) else {
-                    return Err(self.ill_typed(lhs.span));
-                };
-                let a = self.algebra.concrete(lhs, a)?.value;
-                let b = self.algebra.concrete(rhs, b)?.value;
-                Ok(match op {
-                    CmpOp::Lt => a < b,
-                    CmpOp::Le => a <= b,
-                    CmpOp::Gt => a > b,
-                    CmpOp::Ge => a >= b,
-                    CmpOp::Eq => a == b,
-                    CmpOp::Ne => a != b,
-                })
+    pub fn integer(&mut self, expr: &'a Expr) -> Outcome<f64> {
+        match self.eval(expr)? {
+            Value::Int(n) => Ok(n as f64),
+            Value::Tensor(t) if t.shape == Shape::Scalar => {
+                let s = t.items.first().ok_or_else(|| self.ill_typed(expr.span))?;
+                let value = self.algebra.concrete(expr, s)?.value;
+                if value.fract() != 0.0 || value.abs() > 9e15 {
+                    return Err(self.algebra.fail(expr.span, format!("{value} is not an integer")));
+                }
+                Ok(value)
             }
-            _ => Err(self.ill_typed(rhs.span)),
+            _ => Err(self.ill_typed(expr.span)),
         }
     }
 
-    fn vector(&mut self, expr: &'a Expr, items: &'a [Expr]) -> Outcome<Value<A::Scalar>> {
-        let mut shape = Shape::Vector(items.len());
-        let mut components = Vec::with_capacity(items.len());
-        for item in items {
-            let item = self.tensor(item)?;
-            if let Shape::Vector(cols) = item.shape {
-                shape = Shape::Matrix(items.len(), cols);
-            }
-            components.extend(item.items);
-        }
-        if components.len() != shape.size() {
-            return Err(self.ill_typed(expr.span));
-        }
-        Ok(Value::Tensor(Tensor {
-            shape,
-            items: components,
-        }))
-    }
-
-    fn index(
-        &mut self,
-        expr: &'a Expr,
-        base: &'a Expr,
-        index: &'a Expr,
-    ) -> Outcome<Value<A::Scalar>> {
-        let base = self.tensor(base)?;
-        let position = self.integer(index)?;
-        let item = if position < 0.0 {
-            None
-        } else {
-            base.item(position as usize)
-        };
-        item.map(Value::Tensor).ok_or_else(|| {
-            let reason = format!("{} has no component {position}", base.shape);
-            self.algebra.fail(expr.span, reason)
-        })
-    }
-
-    /// Unreachable for checked programs, but reported rather than assumed.
     pub fn ill_typed(&self, span: Span) -> Halt {
-        self.algebra
-            .fail(span, "operands have the wrong type".to_owned())
+        self.algebra.fail(span, "operands have the wrong type".to_owned())
     }
 }

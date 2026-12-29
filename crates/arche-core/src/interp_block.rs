@@ -1,22 +1,21 @@
-//! Execution of calls, blocks, and statements by the interpreter, with a cap on the number of steps.
-//! Inputs: `&Signature` with argument `Value`s, `&Block`, `&Stmt`; outputs: `Outcome<Value<S>>` and `Outcome<Flow<S>>`.
+//! Execution of function invocations, blocks, branches, and statement dispatch by the interpreter.
+//! Inputs: `&Signature` with arguments, `&Block`, `&Stmt`; outputs: `Outcome<Value<S>>` and `Outcome<Flow<S>>`.
 
-use crate::algebra::{Algebra, Outcome, Tensor, Value};
-use crate::ast::{Block, Branches, Expr, ExprKind, Ident, Stmt, StmtKind};
+use crate::algebra::{Algebra, Outcome, Value};
+use crate::ast::{Block, Branches, Expr, ExprKind, LetTarget, MatchArm, Stmt, StmtKind};
 use crate::interp::Interpreter;
 use crate::signature::Signature;
 use crate::span::Span;
+use crate::types::ValueType;
 
-/// How a block ended.
-enum Flow<S> {
-    /// At its end, with the value of its last expression if it has one.
+pub(crate) enum Flow<S> {
     End(Option<Value<S>>),
-    /// At a `return`.
     Return(Value<S>),
+    Break,
+    Continue,
 }
 
 impl<'a, A: Algebra> Interpreter<'a, A> {
-    /// Calls a user-defined function with one value per parameter.
     pub fn invoke(
         &mut self,
         signature: &'a Signature<'a>,
@@ -27,124 +26,190 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
         let base = self.locals.len();
         let frame = std::mem::replace(&mut self.frame, base);
         let geometry = std::mem::replace(&mut self.geometry, signature.geometry);
-        let names = signature.decl.params.iter();
-        let params = names.map(|param| param.name.name.as_str());
-        self.locals.extend(params.zip(args));
-        let result = self.block(&signature.decl.body);
+        let prev_ret = std::mem::replace(&mut self.current_return, signature.returns.clone());
+        for ((param, ty), arg) in signature
+            .decl
+            .params
+            .iter()
+            .zip(&signature.params)
+            .zip(args)
+        {
+            self.push_local(&param.name.name, arg, ty.clone());
+        }
+        let result = self.block_expected(&signature.decl.body, signature.returns.as_ref());
         self.locals.truncate(base);
         self.frame = frame;
         self.geometry = geometry;
-        match result? {
-            Flow::End(Some(value)) | Flow::Return(value) => Ok(value),
-            Flow::End(None) => Err(self.ill_typed(span)),
+        self.current_return = prev_ret;
+        let value = match result? {
+            Flow::End(Some(value)) | Flow::Return(value) => value,
+            _ => return Err(self.ill_typed(span)),
+        };
+        match &signature.returns {
+            Some(ret_ty) => self.coerce_value(span, value, ret_ty),
+            None => Ok(value),
         }
     }
 
-    /// The value of an `if` expression.
-    pub fn branch_value(
+    pub fn block_value(&mut self, expr: &'a Expr, block: &'a Block) -> Outcome<Value<A::Scalar>> {
+        self.block_value_expected(expr, block, None)
+    }
+
+    pub fn block_value_expected(
+        &mut self,
+        expr: &'a Expr,
+        block: &'a Block,
+        expected: Option<&ValueType>,
+    ) -> Outcome<Value<A::Scalar>> {
+        match self.block_expected(block, expected)? {
+            Flow::End(Some(value)) => Ok(value),
+            _ => Err(self.ill_typed(expr.span)),
+        }
+    }
+
+    pub fn branch_value(&mut self, expr: &'a Expr, branches: &'a Branches) -> Outcome<Value<A::Scalar>> {
+        self.branch_value_expected(expr, branches, None)
+    }
+
+    pub fn branch_value_expected(
         &mut self,
         expr: &'a Expr,
         branches: &'a Branches,
+        expected: Option<&ValueType>,
     ) -> Outcome<Value<A::Scalar>> {
-        match self.branch(branches)? {
+        match self.branch_expected(branches, expected)? {
             Flow::End(Some(value)) => Ok(value),
-            Flow::End(None) | Flow::Return(_) => Err(self.ill_typed(expr.span)),
+            _ => Err(self.ill_typed(expr.span)),
         }
     }
 
-    fn branch(&mut self, branches: &'a Branches) -> Outcome<Flow<A::Scalar>> {
+    pub fn match_value(
+        &mut self,
+        expr: &'a Expr,
+        scrutinee: &'a Expr,
+        arms: &'a [MatchArm],
+    ) -> Outcome<Value<A::Scalar>> {
+        self.match_value_expected(expr, scrutinee, arms, None)
+    }
+
+    pub fn match_value_expected(
+        &mut self,
+        expr: &'a Expr,
+        scrutinee: &'a Expr,
+        arms: &'a [MatchArm],
+        expected: Option<&ValueType>,
+    ) -> Outcome<Value<A::Scalar>> {
+        match self.exec_match_expected(expr.span, scrutinee, arms, expected)? {
+            Flow::End(Some(value)) => Ok(value),
+            _ => Err(self.ill_typed(expr.span)),
+        }
+    }
+
+    pub(crate) fn branch(&mut self, branches: &'a Branches) -> Outcome<Flow<A::Scalar>> {
+        self.branch_expected(branches, None)
+    }
+
+    pub(crate) fn branch_expected(
+        &mut self,
+        branches: &'a Branches,
+        expected: Option<&ValueType>,
+    ) -> Outcome<Flow<A::Scalar>> {
         if self.truth(&branches.condition)? {
-            return self.block(&branches.then);
+            return self.block_expected(&branches.then, expected);
         }
-        let otherwise = branches.otherwise.as_ref();
-        otherwise.map_or(Ok(Flow::End(None)), |block| self.block(block))
+        branches
+            .otherwise
+            .as_ref()
+            .map_or(Ok(Flow::End(None)), |block| self.block_expected(block, expected))
     }
 
-    /// Runs a block; its variables disappear at its end, even after an error.
-    fn block(&mut self, block: &'a Block) -> Outcome<Flow<A::Scalar>> {
+    pub(crate) fn block(&mut self, block: &'a Block) -> Outcome<Flow<A::Scalar>> {
+        self.block_expected(block, None)
+    }
+
+    pub(crate) fn block_expected(
+        &mut self,
+        block: &'a Block,
+        expected: Option<&ValueType>,
+    ) -> Outcome<Flow<A::Scalar>> {
         let outer = self.locals.len();
         self.blocks += 1;
-        let result = self.nested(block.span, |interpreter| interpreter.run(block));
+        let result = self.nested(block.span, |interpreter| interpreter.run(block, expected));
         self.blocks -= 1;
         self.locals.truncate(outer);
         result
     }
 
-    fn run(&mut self, block: &'a Block) -> Outcome<Flow<A::Scalar>> {
+    fn run(&mut self, block: &'a Block, expected: Option<&ValueType>) -> Outcome<Flow<A::Scalar>> {
         for statement in &block.statements {
-            if let Flow::Return(value) = self.statement(statement)? {
-                return Ok(Flow::Return(value));
+            match self.statement(statement)? {
+                Flow::End(_) => {}
+                other => return Ok(other),
             }
         }
         let Some(tail) = &block.tail else {
             return Ok(Flow::End(None));
         };
         match &tail.kind {
-            // Unlike elsewhere in an expression, the branches may return.
-            ExprKind::If(branches) => self.branch(branches),
-            _ => Ok(Flow::End(Some(self.eval(tail)?))),
+            ExprKind::If(branches) => self.branch_expected(branches, expected),
+            ExprKind::Match(m) => self.exec_match_expected(tail.span, &m.scrutinee, &m.arms, expected),
+            _ => Ok(Flow::End(Some(self.eval_coerced(tail, expected)?))),
         }
     }
 
     fn statement(&mut self, statement: &'a Stmt) -> Outcome<Flow<A::Scalar>> {
         self.charge(1, statement.span)?;
         match &statement.kind {
-            StmtKind::Let { name, value, .. } => {
-                let value = self.eval(value)?;
-                self.locals.push((&name.name, value));
+            StmtKind::Let { target, ty, value, .. } => {
+                let declared = ty.as_ref().and_then(|t| {
+                    ValueType::resolve(self.context.source, t, self.context.types, &mut Vec::new())
+                });
+                let val = self.eval_coerced(value, declared.as_ref())?;
+                let inferred = declared
+                    .or_else(|| self.resolved_type(value.span).cloned())
+                    .or_else(|| self.shallow_value_type(&val));
+                match target {
+                    LetTarget::Ident(name) => {
+                        let ty = self.resolved_type(name.span).cloned().or(inferred);
+                        self.push_local(&name.name, val, ty);
+                    }
+                    LetTarget::Tuple(names) => {
+                        let Value::Tuple(items) = val else {
+                            return Err(self.ill_typed(value.span));
+                        };
+                        let elem_tys = match inferred {
+                            Some(ValueType::Tuple(ts)) => Some(ts),
+                            _ => None,
+                        };
+                        for (i, (name, item)) in names.iter().zip(items).enumerate() {
+                            let ety = self
+                                .resolved_type(name.span)
+                                .cloned()
+                                .or_else(|| elem_tys.as_ref().and_then(|ts| ts.get(i).cloned()))
+                                .or_else(|| self.shallow_value_type(&item));
+                            self.push_local(&name.name, item, ety);
+                        }
+                    }
+                }
             }
-            StmtKind::Assign { name, value } => {
-                let value = self.eval(value)?;
-                self.assign(name, value)?;
-            }
+            StmtKind::Assign { target, op, value } => self.assign(target, *op, value)?,
             StmtKind::If(branches) => return self.branch(branches),
-            StmtKind::For {
-                counter,
-                start,
-                end,
-                body,
-            } => return self.repeat(statement.span, counter, start, end, body),
-            StmtKind::Return(value) => return Ok(Flow::Return(self.eval(value)?)),
-        }
-        Ok(Flow::End(None))
-    }
-
-    fn assign(&mut self, name: &Ident, value: Value<A::Scalar>) -> Outcome<()> {
-        let locals = self.locals.get_mut(self.frame..).unwrap_or_default();
-        let mut newest = locals.iter_mut().rev();
-        match newest.find(|(local, _)| *local == name.name) {
-            Some((_, variable)) => {
-                *variable = value;
-                Ok(())
+            StmtKind::While { condition, body } => {
+                return self.exec_while(statement.span, condition, body);
             }
-            None => Err(self.ill_typed(name.span)),
-        }
-    }
-
-    fn repeat(
-        &mut self,
-        span: Span,
-        counter: &'a Ident,
-        start: &'a Expr,
-        end: &'a Expr,
-        body: &'a Block,
-    ) -> Outcome<Flow<A::Scalar>> {
-        let (start, end) = (self.integer(start)?, self.integer(end)?);
-        // Every iteration takes a step, so a loop that is too long need not be started.
-        if end - start > A::MAX_STEPS as f64 {
-            self.charge(A::MAX_STEPS, span)?;
-        }
-        let mut index = start;
-        while index < end {
-            self.charge(1, span)?;
-            let value = Tensor::scalar(self.algebra.number(index, counter.span));
-            self.locals.push((&counter.name, Value::Tensor(value)));
-            let result = self.block(body);
-            self.locals.pop();
-            if let Flow::Return(value) = result? {
-                return Ok(Flow::Return(value));
+            StmtKind::For { counter, source, body } => {
+                return self.exec_for(statement.span, counter, source, body);
             }
-            index += 1.0;
+            StmtKind::Match { scrutinee, arms } => {
+                return self.exec_match_expected(statement.span, scrutinee, arms, None);
+            }
+            StmtKind::Expr(expr) => self.exec_push(expr)?,
+            StmtKind::Break => return Ok(Flow::Break),
+            StmtKind::Continue => return Ok(Flow::Continue),
+            StmtKind::Return(value) => {
+                let ret_ty = self.current_return.clone();
+                return Ok(Flow::Return(self.eval_coerced(value, ret_ty.as_ref())?));
+            }
         }
         Ok(Flow::End(None))
     }

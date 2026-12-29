@@ -3,6 +3,7 @@
 
 use crate::algebra::{Algebra, Outcome, Tensor, Value};
 use crate::ast::{BinaryOp, Expr, ExprKind, Ident, UnitExpr};
+use crate::constants;
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::eval::{Evaluation, Halt, Number};
@@ -10,29 +11,24 @@ use crate::functions::{lookup, Function, Operator};
 use crate::geometry::Geometry;
 use crate::infer::Inference;
 use crate::interp::Interpreter;
+use crate::rational::Rat;
 use crate::scope::{collect_symbols, Binding, Scope};
 use crate::signature::Context;
 use crate::span::Span;
+use crate::type_table::TypeTable;
 use crate::types::{Shape, Typing, ValueType};
 use crate::units::Dimension;
 use std::collections::BTreeMap;
 
-/// Most nodes in one reduced expression. Written expressions stay well below it, but inlining can exceed it.
 const MAX_TERM: usize = 1024;
 
-/// Reduces the expressions of one system or field.
-///
-/// Calls are inlined, loops unrolled, and conditions decided from the values known in `scope`. What cannot be
-/// expressed this way becomes an opaque quantity named by its source text, such as `f(x)` or `grad(c).x`: an
-/// unknown about which nothing is assumed, except that the same text means the same value within a system.
 pub struct Reducer<'a> {
     pub context: Context<'a>,
+    pub local_types: Option<&'a TypeTable>,
     pub scope: &'a Scope,
-    /// The opaque quantities used so far.
     pub opaque: BTreeMap<String, Option<Dimension>>,
 }
 
-/// A scalar expression with its number of nodes.
 #[derive(Clone)]
 pub struct Term {
     expr: Expr,
@@ -41,110 +37,92 @@ pub struct Term {
 
 impl<'a> Reducer<'a> {
     pub const fn new(context: Context<'a>, scope: &'a Scope) -> Self {
-        Self {
-            context,
-            scope,
-            opaque: BTreeMap::new(),
-        }
+        Self { context, local_types: None, scope, opaque: BTreeMap::new() }
     }
 
-    /// Reduces `expr` to its components in order, preserving its tensor shape; a `bool` is 0 or 1.
-    pub fn reduce(&mut self, expr: &'a Expr, geometry: Geometry) -> Outcome<Tensor<Expr>> {
-        if geometry == Geometry::Line && self.is_plain(expr) {
-            return Ok(Tensor::scalar(expr.clone()));
+    pub const fn with_types(mut self, types: &'a TypeTable) -> Self {
+        self.local_types = Some(types);
+        self
+    }
+
+    /// Evaluates `expr` symbolically while preserving `Int`, `Rat`, `Bool`, and `Complex` values.
+    pub fn reduce_value(&mut self, expr: &'a Expr, geometry: Geometry) -> Outcome<Value<Expr>> {
+        if self.can_bypass(expr, geometry) {
+            return Ok(Value::Tensor(Tensor::scalar(expr.clone())));
         }
-        let algebra = Symbolic(&mut *self);
-        let value = match Interpreter::new(algebra.0.context, algebra, geometry).eval(expr) {
+        let (context, local_types) = (self.context, self.local_types);
+        let mut interp = Interpreter::new(context, Symbolic(self), geometry);
+        if let Some(t) = local_types { interp = interp.with_local_types(t); }
+        let value = match interp.eval(expr) {
             Err(Halt::Irreducible) => {
                 self.require_sound(expr)?;
                 let name = match &expr.kind {
                     ExprKind::Symbol(name) => name.clone(),
                     _ => self.opaque_name(expr),
                 };
-                let dimension = Some(Dimension::DIMENSIONLESS);
-                self.opaque.insert(name.clone(), dimension);
-                return Ok(Tensor::scalar(symbol(name, expr.span)));
+                self.opaque.insert(name.clone(), Some(Dimension::DIMENSIONLESS));
+                return Ok(Value::Tensor(Tensor::scalar(symbol(name, expr.span))));
             }
             result => result?,
         };
         Ok(match value {
-            Value::Tensor(tensor) => Tensor {
-                shape: tensor.shape,
-                items: tensor.items.into_iter().map(|term| term.expr).collect(),
-            },
-            Value::Bool(value) => Tensor::scalar(number(f64::from(u8::from(value)), expr.span)),
+            Value::Tensor(t) => Value::Tensor(Tensor {
+                shape: t.shape,
+                items: t.items.into_iter().map(|term| term.expr).collect(),
+            }),
+            Value::Bool(v) => Value::Bool(v),
+            Value::Int(n) => Value::Int(n),
+            Value::Rat(r) => Value::Rat(r),
+            Value::Complex(re, im) => Value::Complex(re.expr, im.expr),
+            _ => return Err(Halt::Irreducible),
         })
     }
 
-    /// Whether `expr` is already scalar arithmetic.
-    fn is_plain(&self, expr: &Expr) -> bool {
-        let mut plain = true;
-        let mut visit = |expr: &Expr| {
-            plain &= match &expr.kind {
-                ExprKind::Literal { .. }
-                | ExprKind::Neg(_)
-                | ExprKind::Binary { .. }
-                | ExprKind::Pow { .. } => true,
-                ExprKind::Symbol(name) => {
-                    let ty = self.scope.symbols.get(name).and_then(|symbol| symbol.ty);
-                    matches!(ty, None | Some(ValueType::Scalar(_)))
-                }
-                ExprKind::Call { function, .. } => matches!(
-                    lookup(&function.name),
-                    Some(
-                        Function::Transcendental(_)
-                            | Function::Abs
-                            | Function::Sqrt
-                            | Function::Derivative(..)
-                    )
-                ),
-                _ => false,
-            }
-        };
-        expr.walk(&mut visit, &mut |_| {});
-        plain
+    /// Reduces `expr` to its components in order, preserving its tensor shape; a `bool` is 0 or 1.
+    pub fn reduce(&mut self, expr: &'a Expr, geometry: Geometry) -> Outcome<Tensor<Expr>> {
+        Ok(match self.reduce_value(expr, geometry)? {
+            Value::Tensor(tensor) => tensor,
+            Value::Bool(v) => Tensor::scalar(number(f64::from(u8::from(v)), expr.span)),
+            Value::Int(n) => Tensor::scalar(number(n as f64, expr.span)),
+            Value::Rat(r) => Tensor::scalar(number(r.to_f64(), expr.span)),
+            Value::Complex(re, im) => Tensor { shape: Shape::Vector(2), items: vec![re, im] },
+            _ => return Err(Halt::Irreducible),
+        })
     }
 
-    /// Fails if `expr` depends on a parameter whose error has already been reported.
+    /// Whether `expr` is already plain 1D scalar arithmetic that needs no symbolic reduction or cloning.
+    pub fn can_bypass(&self, expr: &Expr, geometry: Geometry) -> bool {
+        if geometry != Geometry::Line {
+            return false;
+        }
+        let non_scalar = self.local_types.and_then(|t| t.get(expr.span))
+            .or_else(|| self.context.expr_types.get(expr.span))
+            .is_some_and(|vt| !matches!(vt, ValueType::Scalar(_)));
+        !non_scalar && is_plain_scalar(self.scope, expr)
+    }
+
     fn require_sound(&self, expr: &Expr) -> Outcome<()> {
         let mut symbols = Vec::new();
         collect_symbols(expr, &mut symbols);
         let failed = symbols.iter().any(|(name, _)| {
-            let symbol = self.scope.symbols.get(*name);
-            symbol.is_some_and(|symbol| symbol.binding == Binding::Failed)
+            self.scope.symbols.get(*name).is_some_and(|s| s.binding == Binding::Failed)
         });
-        if failed {
-            return Err(Halt::Blocked);
-        }
-        Ok(())
+        if failed { Err(Halt::Blocked) } else { Ok(()) }
     }
 
-    /// The source text on one line. Oracles recognise opaque quantities by a parenthesis in their name.
     fn opaque_name(&self, expr: &Expr) -> String {
-        let text = expr.span.slice(self.context.source);
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if text.contains('(') {
-            text
-        } else {
-            format!("({text})")
-        }
+        let text = expr.span.slice(self.context.source).split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.contains('(') { text } else { format!("({text})") }
     }
 
     fn evaluate(&self, term: &Term) -> Outcome<Option<Number>> {
-        let mut evaluation = Evaluation {
-            source: self.context.source,
-            scope: self.scope,
-            unknowns: Vec::new(),
-        };
-        evaluation.eval(&term.expr)
+        Evaluation { source: self.context.source, scope: self.scope, unknowns: Vec::new() }.eval(&term.expr)
     }
 }
 
-/// Arithmetic that builds expressions instead of computing numbers.
 struct Symbolic<'r, 'a>(&'r mut Reducer<'a>);
 
 impl Symbolic<'_, '_> {
-    /// Builds a node; one that gets too large is replaced by its value.
     fn term(&self, kind: ExprKind, span: Span, size: usize) -> Outcome<Term> {
         let expr = Expr { kind, span };
         let term = Term { expr, size };
@@ -155,20 +133,16 @@ impl Symbolic<'_, '_> {
         Ok(leaf(number(value.value, span)))
     }
 
-    fn call(&self, expr: &Expr, name: &str, arg: Term) -> Outcome<Term> {
-        let function = Ident {
-            name: name.to_owned(),
-            span: expr.span,
-        };
-        let args = vec![arg.expr];
-        self.term(ExprKind::Call { function, args }, expr.span, arg.size + 1)
+    fn call_args(&self, expr: &Expr, name: &str, args: Vec<Term>) -> Outcome<Term> {
+        let function = Ident { name: name.to_owned(), span: expr.span };
+        let size = args.iter().map(|t| t.size).sum::<usize>() + 1;
+        let args = args.into_iter().map(|t| t.expr).collect();
+        self.term(ExprKind::Call { function, args }, expr.span, size)
     }
 }
 
 impl Algebra for Symbolic<'_, '_> {
     type Scalar = Term;
-
-    /// Verification must stay fast, so longer computations are left to the oracles.
     const MAX_STEPS: usize = 20_000;
 
     fn literal(&mut self, expr: &Expr, _: f64, _: Option<&UnitExpr>) -> Outcome<Term> {
@@ -180,15 +154,36 @@ impl Algebra for Symbolic<'_, '_> {
     }
 
     fn free(&mut self, expr: &Expr, name: &str) -> Outcome<Value<Term>> {
-        let found = self.0.scope.symbols.get(name);
-        let shape = match found.and_then(|symbol| symbol.ty) {
-            Some(ValueType::Bool) => {
-                return match found.map(|symbol| symbol.binding) {
-                    Some(Binding::Known(value)) => Ok(Value::Bool(value != 0.0)),
-                    Some(Binding::Failed) => Err(Halt::Blocked),
-                    _ => Err(Halt::Irreducible),
-                }
+        let Some(found) = self.0.scope.symbols.get(name) else {
+            if let Some(constant) = constants::lookup(name) {
+                return Ok(Value::Tensor(Tensor::scalar(leaf(number(constant.value, expr.span)))));
             }
+            let items = vec![leaf(symbol(name.to_owned(), expr.span))];
+            return Ok(Value::Tensor(Tensor { shape: Shape::Scalar, items }));
+        };
+        let shape = match found.ty.as_ref() {
+            Some(ValueType::Bool) => return match found.binding {
+                Binding::Known(v) => Ok(Value::Bool(v != 0.0)),
+                Binding::Failed => Err(Halt::Blocked),
+                _ => Err(Halt::Irreducible),
+            },
+            Some(ValueType::Int) => return match found.binding {
+                Binding::KnownInt(n) => Ok(Value::Int(n)),
+                Binding::Known(v) => Ok(Value::Int(v as i64)),
+                Binding::Failed => Err(Halt::Blocked),
+                _ => Err(Halt::Irreducible),
+            },
+            Some(ValueType::Rat) => return match found.binding {
+                Binding::KnownRat(r) => Ok(Value::Rat(r)),
+                Binding::KnownInt(n) => Ok(Value::Rat(Rat::from_int(i128::from(n)))),
+                Binding::Failed => Err(Halt::Blocked),
+                _ => Err(Halt::Irreducible),
+            },
+            Some(ValueType::Complex(_)) => return match found.binding {
+                Binding::KnownComplex(re, im) => Ok(Value::Complex(leaf(number(re, expr.span)), leaf(number(im, expr.span)))),
+                Binding::Failed => Err(Halt::Blocked),
+                _ => Ok(Value::Complex(leaf(symbol(format!("{name}.re"), expr.span)), leaf(symbol(format!("{name}.im"), expr.span)))),
+            },
             ty => ty.map_or(Shape::Scalar, ValueType::shape),
         };
         let names = shape.component_names(name).into_iter();
@@ -197,44 +192,40 @@ impl Algebra for Symbolic<'_, '_> {
     }
 
     fn negate(&mut self, expr: &Expr, operand: Term) -> Outcome<Term> {
-        let kind = ExprKind::Neg(Box::new(operand.expr));
-        self.term(kind, expr.span, operand.size + 1)
+        self.term(ExprKind::Neg(Box::new(operand.expr)), expr.span, operand.size + 1)
     }
 
     fn binary(&mut self, expr: &Expr, op: BinaryOp, lhs: Term, rhs: Term) -> Outcome<Term> {
         let size = lhs.size + rhs.size + 1;
-        let (lhs, rhs) = (Box::new(lhs.expr), Box::new(rhs.expr));
-        self.term(ExprKind::Binary { op, lhs, rhs }, expr.span, size)
+        let kind = ExprKind::Binary { op, lhs: Box::new(lhs.expr), rhs: Box::new(rhs.expr) };
+        self.term(kind, expr.span, size)
     }
 
-    fn power(&mut self, expr: &Expr, base: Term, exponent: i8) -> Outcome<Term> {
-        let size = base.size + 1;
-        let base = Box::new(base.expr);
-        self.term(ExprKind::Pow { base, exponent }, expr.span, size)
+    fn power(&mut self, expr: &Expr, base: Term, exp: Term, int_exp: Option<i8>) -> Outcome<Term> {
+        let (exp_expr, exp_size) = match int_exp {
+            Some(n) => (int_literal(n, expr.span), 1),
+            None => (exp.expr, exp.size),
+        };
+        let kind = ExprKind::Pow { base: Box::new(base.expr), exponent: Box::new(exp_expr) };
+        self.term(kind, expr.span, base.size + exp_size + 1)
     }
 
     fn apply(&mut self, expr: &Expr, name: &str, _: Function, arg: Term) -> Outcome<Term> {
-        self.call(expr, name, arg)
+        self.call_args(expr, name, vec![arg])
     }
 
-    fn differentiate(
-        &mut self,
-        expr: &Expr,
-        name: &str,
-        operator: Operator,
-        geometry: Geometry,
-        arg: Tensor<Term>,
-    ) -> Outcome<Tensor<Term>> {
-        // Oracles and simulators know the operators on scalars in one dimension only.
-        let known = match operator {
+    fn apply2(&mut self, expr: &Expr, name: &str, _: Function, lhs: Term, rhs: Term) -> Outcome<Term> {
+        self.call_args(expr, name, vec![lhs, rhs])
+    }
+
+    fn differentiate(&mut self, expr: &Expr, name: &str, op: Operator, geometry: Geometry, arg: Tensor<Term>) -> Outcome<Tensor<Term>> {
+        let known = match op {
             Operator::Componentwise => true,
             Operator::Grad => geometry == Geometry::Line,
             Operator::Div | Operator::Curl => arg.shape == Shape::Scalar,
         };
-        if !known {
-            return Err(Halt::Irreducible);
-        }
-        arg.map(|item| self.call(expr, name, item))
+        if !known { return Err(Halt::Irreducible); }
+        arg.map(|item| self.call_args(expr, name, vec![item]))
     }
 
     fn concrete(&mut self, _: &Expr, scalar: &Term) -> Outcome<Number> {
@@ -244,40 +235,59 @@ impl Algebra for Symbolic<'_, '_> {
     fn recover(&mut self, expr: &Expr, geometry: Geometry) -> Outcome<Value<Term>> {
         self.0.require_sound(expr)?;
         let mut ignored = Vec::new();
-        let (context, scope) = (self.0.context, self.0.scope);
-        let ty = Inference::new(context, scope, geometry, &mut ignored).infer(expr);
-        let Typing::Tensor(shape, dimension) = ty else {
-            return Err(Halt::Irreducible);
-        };
+        let ty = Inference::new(self.0.context, self.0.scope, geometry, &mut ignored).infer(expr);
+        let Typing::Tensor(shape, dimension) = ty else { return Err(Halt::Irreducible); };
         let names = shape.component_names(&self.0.opaque_name(expr));
-        let known = names.iter().map(|name| (name.clone(), dimension));
-        self.0.opaque.extend(known);
-        let items = names.into_iter().map(|name| leaf(symbol(name, expr.span)));
-        let items = items.collect();
+        self.0.opaque.extend(names.iter().map(|n| (n.clone(), dimension)));
+        let items = names.into_iter().map(|n| leaf(symbol(n, expr.span))).collect();
         Ok(Value::Tensor(Tensor { shape, items }))
     }
 
     fn fail(&self, span: Span, reason: String) -> Halt {
-        let expression = span.slice(self.0.context.source).to_owned();
-        let error = ArcheError::InvalidExpression { expression, reason };
+        let error = ArcheError::InvalidExpression { expression: span.slice(self.0.context.source).to_owned(), reason };
         Halt::Invalid(vec![Diagnostic::new(error, span)])
     }
 
-    fn exhausted(&self, _: Span, _: String) -> Halt {
-        Halt::Irreducible
-    }
+    fn exhausted(&self, _: Span, _: String) -> Halt { Halt::Irreducible }
 }
 
-const fn leaf(expr: Expr) -> Term {
-    Term { expr, size: 1 }
+/// Whether `expr` uses only plain scalar arithmetic, known scalar symbols, and scalar built-ins.
+pub(crate) fn is_plain_scalar(scope: &Scope, expr: &Expr) -> bool {
+    let mut plain = true;
+    let mut visit = |expr: &Expr| {
+        plain &= match &expr.kind {
+            ExprKind::Literal { .. } | ExprKind::Neg(_) | ExprKind::Binary { .. } | ExprKind::Pow { .. } => true,
+            ExprKind::Symbol(name) => scope.symbols.get(name).map_or_else(
+                || constants::lookup(name).is_none(),
+                |sym| matches!(sym.ty, None | Some(ValueType::Scalar(_))),
+            ),
+            ExprKind::Call { function, .. } => matches!(
+                lookup(&function.name),
+                Some(
+                    Function::Transcendental(_) | Function::Abs | Function::Sqrt
+                        | Function::Floor | Function::Ceil | Function::Round
+                        | Function::Atan2 | Function::Min | Function::Max | Function::Pow
+                        | Function::Derivative(..)
+                )
+            ),
+            _ => false,
+        }
+    };
+    expr.walk(&mut visit, &mut |_| {});
+    plain
 }
 
-const fn symbol(name: String, span: Span) -> Expr {
-    let kind = ExprKind::Symbol(name);
-    Expr { kind, span }
-}
-
+const fn leaf(expr: Expr) -> Term { Term { expr, size: 1 } }
+const fn symbol(name: String, span: Span) -> Expr { Expr { kind: ExprKind::Symbol(name), span } }
 const fn number(value: f64, span: Span) -> Expr {
-    let kind = ExprKind::Literal { value, unit: None };
-    Expr { kind, span }
+    Expr { kind: ExprKind::Literal { value, raw_int: None, unit: None }, span }
+}
+fn int_literal(n: i8, span: Span) -> Expr {
+    if n < 0 {
+        let pos = i64::from(n.unsigned_abs());
+        let inner = Expr { kind: ExprKind::Literal { value: pos as f64, raw_int: Some(pos), unit: None }, span };
+        Expr { kind: ExprKind::Neg(Box::new(inner)), span }
+    } else {
+        Expr { kind: ExprKind::Literal { value: f64::from(n), raw_int: Some(i64::from(n)), unit: None }, span }
+    }
 }

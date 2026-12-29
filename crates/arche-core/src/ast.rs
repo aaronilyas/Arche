@@ -7,10 +7,16 @@ pub use crate::ast_chem::{
     SpeciesDef, SpeciesIR, StoichTerm,
 };
 pub use crate::ast_lang::{
-    Block, Branches, FnDecl, FnParam, ImportDecl, Stmt, StmtKind, TypeExpr, TypeKind,
+    AssignTarget, Block, Branches, EnumDecl, EnumVariantDecl, EnumVariantExpr, FieldExpr, FnDecl,
+    FnParam, ForSource, ImportDecl, LetTarget, MatchArm, MatchExpr, MethodCallExpr, Pattern, Stmt,
+    StmtKind, StructDecl, StructField, StructLitExpr, TypeExpr, TypeKind,
 };
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
+
+fn default_den() -> u8 {
+    1
+}
 
 /// A parsed `.arc` file: top-level items in source order.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +28,8 @@ pub struct Program {
 pub enum Item {
     Import(ImportDecl),
     Function(FnDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
     Trait(TraitDecl),
     Field(FieldDecl),
     System(SystemDecl),
@@ -86,12 +94,9 @@ pub struct NodeDecl {
 /// `in name: tag` or `optional out name: tag`; an unnamed port is named `in` or `out`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PortDecl {
-    /// For an unnamed port, the span is that of its direction keyword.
     pub name: Ident,
     pub direction: PortDirection,
-    /// `false` if marked `optional`: the port may be left unconnected.
     pub required: bool,
-    /// A unit, or a single symbol naming a dimension (`Voltage`); the parser does not tell them apart.
     pub tag: UnitExpr,
     pub span: Span,
 }
@@ -131,7 +136,6 @@ pub struct QuantityDecl {
 pub struct Param {
     pub name: Ident,
     pub ty: Option<TypeExpr>,
-    /// `None` marks the parameter as symbolic.
     pub value: Option<Expr>,
     pub span: Span,
 }
@@ -155,8 +159,7 @@ pub enum ConstraintKind {
     StoichiometryUnknown,
 }
 
-/// A single comparison; `span` covers exactly `lhs op rhs`. A condition that is no comparison, such as
-/// `f(x)` or `a || b`, is the constraint `condition == true`, whose sides both have the condition's span.
+/// A single comparison; `span` covers exactly `lhs op rhs`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Constraint {
     pub lhs: Expr,
@@ -178,7 +181,6 @@ pub enum CmpOp {
 }
 
 impl CmpOp {
-    /// The operator as written.
     pub const fn symbol(self) -> &'static str {
         match self {
             Self::Lt => "<",
@@ -191,7 +193,7 @@ impl CmpOp {
     }
 }
 
-/// A product of unit powers: `m^2/s` is `[(m, 2), (s, -1)]`; empty means dimensionless (`1`).
+/// A product of unit powers: `m^2/s` is `[(m, 2/1), (s, -1/1)]`; empty means dimensionless (`1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitExpr {
     pub factors: Vec<UnitFactor>,
@@ -202,6 +204,8 @@ pub struct UnitExpr {
 pub struct UnitFactor {
     pub symbol: Ident,
     pub exponent: i8,
+    #[serde(default = "default_den")]
+    pub den: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -212,61 +216,44 @@ pub struct Expr {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ExprKind {
-    /// Finite number with an optional unit; `None` is a bare number.
     Literal {
         value: f64,
+        #[serde(default)]
+        raw_int: Option<i64>,
         unit: Option<UnitExpr>,
     },
     Symbol(String),
     Neg(Box<Expr>),
-    Binary {
-        op: BinaryOp,
-        lhs: Box<Expr>,
-        rhs: Box<Expr>,
-    },
-    Pow {
-        base: Box<Expr>,
-        exponent: i8,
-    },
-    Call {
-        function: Ident,
-        args: Vec<Expr>,
-    },
-    /// `true` or `false`
+    Binary { op: BinaryOp, lhs: Box<Expr>, rhs: Box<Expr> },
+    Pow { base: Box<Expr>, exponent: Box<Expr> },
+    Call { function: Ident, args: Vec<Expr> },
+    MethodCall(Box<MethodCallExpr>),
     Bool(bool),
     Not(Box<Expr>),
-    /// `lhs op rhs` as a condition; `a < b < c` is `a < b && b < c`.
-    Compare {
-        op: CmpOp,
-        lhs: Box<Expr>,
-        rhs: Box<Expr>,
-    },
-    Logic {
-        op: LogicOp,
-        lhs: Box<Expr>,
-        rhs: Box<Expr>,
-    },
-    /// `[a, b, c]`; a vector of vectors is a matrix, given by its rows.
+    Compare { op: CmpOp, lhs: Box<Expr>, rhs: Box<Expr> },
+    Logic { op: LogicOp, lhs: Box<Expr>, rhs: Box<Expr> },
     Vector(Vec<Expr>),
-    /// `base[index]`; `v.x` is `v[0]`. Indexing a matrix gives a row.
-    Index {
-        base: Box<Expr>,
-        index: Box<Expr>,
-    },
-    /// `if condition { ... } else { ... }` with a value.
+    Tuple(Vec<Expr>),
+    Index { base: Box<Expr>, index: Box<Expr> },
+    TupleIndex { base: Box<Expr>, index: usize },
+    Field(Box<FieldExpr>),
+    StructLit(Box<StructLitExpr>),
+    EnumVariant(Box<EnumVariantExpr>),
     If(Box<Branches>),
+    Match(Box<MatchExpr>),
+    Block(Box<Block>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LogicOp {
-    And,
-    Or,
-}
+pub enum LogicOp { And, Or }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BinaryOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
+pub enum BinaryOp { Add, Sub, Mul, Div, Mod }
+
+impl BinaryOp {
+    pub const fn symbol(self) -> &'static str {
+        match self {
+            Self::Add => "+", Self::Sub => "-", Self::Mul => "*", Self::Div => "/", Self::Mod => "%",
+        }
+    }
 }

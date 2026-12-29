@@ -1,6 +1,7 @@
 //! Exact checked rational arithmetic (`Rat`) and exact integer nullspace basis via Gauss-Jordan RREF over `i128`.
 //! Inputs: `i128` pairs, decimal `&str`, `&[Vec<Rat>]` matrix; outputs: `Option<Rat>`, `Option<Vec<Vec<i64>>>`.
 
+use std::cmp::Ordering;
 use std::fmt;
 
 /// Exact reduced rational `num / den` with invariants `den > 0`, `gcd(|num|, den) == 1`, `0 == 0/1`.
@@ -129,10 +130,45 @@ impl Rat {
         base.checked_mul(Self::from_int(10).checked_pow(exp)?)
     }
 
-    /// Diagnostic floating-point approximation; never use for exact equality decisions.
-    pub fn to_f64(self) -> f64 {
-        (self.num as f64) / (self.den as f64)
+    pub fn to_f64(self) -> f64 { (self.num as f64) / (self.den as f64) }
+    pub fn floor_i64(self) -> Option<i64> { i64::try_from(self.num.div_euclid(self.den)).ok() }
+
+    pub fn ceil_i64(self) -> Option<i64> {
+        let (q, r) = (self.num.div_euclid(self.den), self.num.rem_euclid(self.den));
+        i64::try_from(if r == 0 { q } else { q.checked_add(1)? }).ok()
     }
+
+    pub fn round_i64(self) -> Option<i64> {
+        let (q, rem) = (self.num / self.den, (self.num % self.den).unsigned_abs());
+        let up = rem.checked_mul(2).is_some_and(|two_r| two_r >= self.den as u128);
+        let adj = if !up { q } else if self.num >= 0 { q.checked_add(1)? } else { q.checked_sub(1)? };
+        i64::try_from(adj).ok()
+    }
+}
+
+impl Ord for Rat {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self.num < 0, other.num < 0) {
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (neg, _) => {
+                let lhs = mul_u128_wide(self.num.unsigned_abs(), other.den as u128);
+                let rhs = mul_u128_wide(other.num.unsigned_abs(), self.den as u128);
+                if neg { rhs.cmp(&lhs) } else { lhs.cmp(&rhs) }
+            }
+        }
+    }
+}
+
+impl PartialOrd for Rat {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+}
+
+const fn mul_u128_wide(a: u128, b: u128) -> (u128, u128) {
+    let (a_lo, a_hi, b_lo, b_hi) = (a & 0xFFFF_FFFF_FFFF_FFFF, a >> 64, b & 0xFFFF_FFFF_FFFF_FFFF, b >> 64);
+    let (ll, hl, lh, hh) = (a_lo * b_lo, a_hi * b_lo, a_lo * b_hi, a_hi * b_hi);
+    let mid = (ll >> 64) + (hl & 0xFFFF_FFFF_FFFF_FFFF) + (lh & 0xFFFF_FFFF_FFFF_FFFF);
+    (hh + (hl >> 64) + (lh >> 64) + (mid >> 64), (ll & 0xFFFF_FFFF_FFFF_FFFF) | (mid << 64))
 }
 
 impl fmt::Display for Rat {

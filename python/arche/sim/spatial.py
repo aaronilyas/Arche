@@ -69,7 +69,7 @@ class SpatialClosure:
 
 def build_closure(
     mode: SpatialMode,
-    dimensions: Mapping[str, list[int] | None],
+    dimensions: Mapping[str, list[int | list[int]] | None],
     operators: Mapping[str, SpatialOperator] | None,
 ) -> SpatialClosure:
     """Finds the wavenumber `k` and the length scale `L`, unless these names have other dimensions: `k` may

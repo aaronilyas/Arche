@@ -14,6 +14,7 @@ use crate::scope::{collect_symbols, Binding, Scope};
 use crate::signature::Context;
 use crate::span::Span;
 use crate::symbolic::Reducer;
+use crate::type_table::TypeTable;
 use crate::types::{Shape, ValueType};
 
 /// Source texts, machine forms, and spans of equations, in the same order.
@@ -39,6 +40,7 @@ pub fn system_equations<'a>(
     system: &'a SystemDecl,
     envelope: &'a ValidityEnvelope,
     scope: &'a Scope,
+    local_types: &'a TypeTable,
 ) -> Outcome<SystemEquations> {
     lower_equations_block(
         context,
@@ -48,6 +50,7 @@ pub fn system_equations<'a>(
         &system.equations,
         &envelope.constraints,
         scope,
+        local_types,
     )
 }
 
@@ -58,10 +61,12 @@ pub fn network_equations<'a>(
     params: &'a [Param],
     equations: &'a [Equation],
     scope: &'a Scope,
+    local_types: &'a TypeTable,
 ) -> Outcome<SystemEquations> {
-    lower_equations_block(context, name, "chemistry", params, equations, &[], scope)
+    lower_equations_block(context, name, "chemistry", params, equations, &[], scope, local_types)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_equations_block<'a>(
     context: Context<'a>,
     name: &'a Ident,
@@ -70,16 +75,22 @@ fn lower_equations_block<'a>(
     eq_list: &'a [Equation],
     raw_constraints: &'a [Constraint],
     scope: &'a Scope,
+    local_types: &'a TypeTable,
 ) -> Outcome<SystemEquations> {
     let source = context.source;
-    let mut reducer = Reducer::new(context, scope);
+    let mut reducer = Reducer::new(context, scope).with_types(local_types);
     let (mut equations, definitions) = lower_params(params, &mut reducer)?;
     for equation in eq_list {
         let sides = [&equation.lhs, &equation.rhs];
         let geometry = Geometry::of_exprs(&sides, None, scope, context.functions);
+        let text = equation.span.slice(source);
+        if reducer.can_bypass(&equation.lhs, geometry) && reducer.can_bypass(&equation.rhs, geometry) {
+            let relation = lower(source, &equation.lhs, CmpOp::Eq, &equation.rhs)?;
+            equations.push(text.to_owned(), relation, equation.span);
+            continue;
+        }
         let lhs = reducer.reduce(&equation.lhs, geometry)?;
         let rhs = reducer.reduce(&equation.rhs, geometry)?;
-        let text = equation.span.slice(source);
         // A reported mismatch can leave a side without counterparts.
         let texts = component_texts(text, lhs.shape);
         for ((lhs, rhs), text) in lhs.items.iter().zip(&rhs.items).zip(texts) {
@@ -90,11 +101,20 @@ fn lower_equations_block<'a>(
 
     let mut constraints = Vec::with_capacity(raw_constraints.len());
     for constraint in raw_constraints {
-        let (lhs, rhs) = reduce_constraint(&mut reducer, constraint)?;
+        let sides = [&constraint.lhs, &constraint.rhs];
+        let geometry = Geometry::of_exprs(&sides, None, scope, context.functions);
+        let relation = if reducer.can_bypass(&constraint.lhs, geometry)
+            && reducer.can_bypass(&constraint.rhs, geometry)
+        {
+            lower(source, &constraint.lhs, constraint.op, &constraint.rhs)?
+        } else {
+            let (lhs, rhs) = reduce_constraint(&mut reducer, constraint)?;
+            lower(source, &lhs, constraint.op, &rhs)?
+        };
         constraints.push(SystemConstraint {
             text: constraint.span.slice(source).to_owned(),
             kind: constraint.kind,
-            relation: lower(source, &lhs, constraint.op, &rhs)?,
+            relation,
             span: constraint.span,
         });
     }
@@ -185,7 +205,7 @@ fn lower_params<'a>(
     params: &'a [Param],
     reducer: &mut Reducer<'a>,
 ) -> Outcome<(Equations, Vec<ParamDefinition>)> {
-    let Context { source, functions } = reducer.context;
+    let Context { source, functions, .. } = reducer.context;
     let mut equations = Equations::default();
     let mut definitions = Vec::new();
     for param in params {
@@ -193,13 +213,34 @@ fn lower_params<'a>(
             continue;
         };
         let name = param.name.name.as_str();
-        let ty = reducer.scope.symbols.get(name).and_then(|s| s.ty);
+        let ty = reducer.scope.symbols.get(name).and_then(|s| s.ty.as_ref());
         let geometry = Geometry::of_exprs(&[value], ty, reducer.scope, functions);
+        let is_complex = matches!(ty, Some(ValueType::Complex(_)));
         let shape = ty.map_or(Shape::Scalar, ValueType::shape);
         let text = format!("{name} = {}", value.span.slice(source));
-        let texts = component_texts(&text, shape);
+        if !is_complex && shape == Shape::Scalar && reducer.can_bypass(value, geometry) {
+            let relation = Relation::define(source, name, value).map_err(Halt::Invalid)?;
+            if reducer.scope.symbols.get(name).is_some_and(|s| s.binding == Binding::Symbolic) {
+                equations.push(text.clone(), relation.clone(), param.span);
+            }
+            let mut symbols = Vec::new();
+            collect_symbols(value, &mut symbols);
+            if !symbols.is_empty() {
+                definitions.push(ParamDefinition { name: name.to_owned(), text, relation });
+            }
+            continue;
+        }
+        let texts = if is_complex {
+            vec![format!("{text} // .re"), format!("{text} // .im")]
+        } else {
+            component_texts(&text, shape)
+        };
         let components = reducer.reduce(value, geometry)?.items;
-        let names = shape.component_names(name);
+        let names = if is_complex {
+            vec![format!("{name}.re"), format!("{name}.im")]
+        } else {
+            shape.component_names(name)
+        };
         for ((name, value), text) in names.into_iter().zip(&components).zip(texts) {
             let relation = Relation::define(source, &name, value).map_err(Halt::Invalid)?;
             let symbol = reducer.scope.symbols.get(&name);

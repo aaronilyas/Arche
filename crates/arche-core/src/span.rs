@@ -28,17 +28,36 @@ impl Position {
     };
 
     /// Returns the position reached after consuming `text` from `self`.
-    pub fn advance(self, text: &str) -> Self {
-        text.chars().fold(self, |pos, ch| Self {
-            offset: pos.offset + ch.len_utf8(),
-            line: pos.line + usize::from(ch == '\n'),
-            column: if ch == '\n' { 1 } else { pos.column + 1 },
-        })
+    #[inline(always)]
+    pub fn advance(mut self, text: &str) -> Self {
+        if text.is_ascii() {
+            self.offset += text.len();
+            for &b in text.as_bytes() {
+                if b == b'\n' {
+                    self.line += 1;
+                    self.column = 1;
+                } else {
+                    self.column += 1;
+                }
+            }
+            return self;
+        }
+        for ch in text.chars() {
+            self.offset += ch.len_utf8();
+            if ch == '\n' {
+                self.line += 1;
+                self.column = 1;
+            } else {
+                self.column += 1;
+            }
+        }
+        self
     }
 }
 
 impl Span {
     /// Returns the span from the start of `self` to the end of `other`.
+    #[inline(always)]
     pub const fn to(self, other: Self) -> Self {
         Self {
             start: self.start,
@@ -47,6 +66,7 @@ impl Span {
     }
 
     /// Returns the text covered by this span, or `""` if it does not lie within `source`.
+    #[inline(always)]
     pub fn slice(self, source: &str) -> &str {
         source
             .get(self.start.offset..self.end.offset)

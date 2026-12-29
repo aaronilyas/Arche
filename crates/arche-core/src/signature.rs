@@ -1,5 +1,5 @@
 //! User-defined functions: their resolved signatures and the checks on their declarations and bodies.
-//! Inputs: `&str` source, `&Program`; outputs: `Functions`, `Context`, and pushed `Diagnostic`s.
+//! Inputs: `&str` source, `&Program`, `&TypeDefs`; outputs: `Functions`, `Context`, and pushed `Diagnostic`s.
 
 use crate::ast::{ExprKind, FnDecl, Ident, Item, Program};
 use crate::declarations::report_duplicates;
@@ -9,6 +9,8 @@ use crate::functions::lookup;
 use crate::geometry::Geometry;
 use crate::infer::Inference;
 use crate::scope::{Scope, Symbol};
+use crate::type_defs::TypeDefs;
+use crate::type_table::TypeTable;
 use crate::types::{Typing, ValueType};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,12 +32,15 @@ pub type Functions<'a> = BTreeMap<&'a str, Signature<'a>>;
 pub struct Context<'a> {
     pub source: &'a str,
     pub functions: &'a Functions<'a>,
+    pub types: &'a TypeDefs,
+    pub expr_types: &'a TypeTable,
 }
 
 /// Resolves the signatures of all functions.
 pub fn resolve_functions<'a>(
     source: &str,
     program: &'a Program,
+    types: &TypeDefs,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Functions<'a> {
     let mut functions = Functions::new();
@@ -51,9 +56,9 @@ pub fn resolve_functions<'a>(
         let signature = Signature {
             decl,
             params: params
-                .map(|param| ValueType::resolve(source, &param.ty, diagnostics))
+                .map(|param| ValueType::resolve(source, &param.ty, types, diagnostics))
                 .collect(),
-            returns: ValueType::resolve(source, &decl.returns, diagnostics),
+            returns: ValueType::resolve(source, &decl.returns, types, diagnostics),
             geometry: Geometry::Line,
         };
         functions.entry(&decl.name.name).or_insert(signature);
@@ -70,13 +75,29 @@ pub fn resolve_functions<'a>(
     functions
 }
 
-/// Checks the bodies of all functions, including repeated definitions.
-pub fn check_functions(context: Context, program: &Program, diagnostics: &mut Vec<Diagnostic>) {
+/// Checks the bodies of all functions, including repeated definitions, returning resolved expression types.
+pub fn check_functions(
+    source: &str,
+    functions: &Functions,
+    types: &TypeDefs,
+    program: &Program,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> TypeTable {
+    if functions.is_empty() {
+        return TypeTable::default();
+    }
+    let empty = TypeTable::default();
+    let context = Context {
+        source,
+        functions,
+        types,
+        expr_types: &empty,
+    };
+    let mut table = TypeTable::default();
     for decl in declarations(program) {
         let names = decl.params.iter().map(|param| &param.name);
         report_duplicates("parameter", names, diagnostics);
-        // Errors in the annotations have been reported with the signature.
-        let resolve = |ty| ValueType::resolve(context.source, ty, &mut Vec::new());
+        let resolve = |ty| ValueType::resolve(context.source, ty, context.types, &mut Vec::new());
         let mut scope = Scope {
             complete: true,
             ..Scope::default()
@@ -85,21 +106,25 @@ pub fn check_functions(context: Context, program: &Program, diagnostics: &mut Ve
             let symbol = Symbol::variable(resolve(&param.ty), param.name.span);
             scope.symbols.insert(param.name.name.clone(), symbol);
         }
-        let returns = Typing::from(resolve(&decl.returns));
+        let ret_vt = resolve(&decl.returns);
+        let returns = Typing::from(ret_vt.as_ref());
         let geometry = Geometry::of_function(decl, context.functions);
         let mut inference = Inference {
-            returns: Some(returns),
-            ..Inference::new(context, &scope, geometry, diagnostics)
+            returns: Some(returns.clone()),
+            ..Inference::new(context, &scope, geometry, diagnostics).with_types(&mut table)
         };
-        let found = inference.value_block(&decl.body);
-        if returns.unify(found).is_none() {
+        let found = inference.value_block_expected(&decl.body, Some(&returns));
+        if returns.unify(&found).is_none() {
             let operation = format!("return value of {}", decl.name.name);
             let tail = decl.body.tail.as_ref();
             let span = tail.map_or(decl.body.span, |tail| tail.span);
-            inference.conflict(&operation, returns, found, span);
+            inference.conflict(&operation, &returns, &found, span);
+        } else if let Some(vt) = &ret_vt {
+            inference.concretize_block(&decl.body, vt);
         }
     }
     report_recursion(program, diagnostics);
+    table
 }
 
 /// Reports functions that call themselves, directly or not: without recursion, every call terminates.
@@ -130,7 +155,7 @@ fn report_recursion(program: &Program, diagnostics: &mut Vec<Diagnostic>) {
             let error = ArcheError::InvalidExpression {
                 expression: decl.name.name.clone(),
                 reason: "a function cannot call itself, directly or through others; \
-                         use a bounded `for` loop"
+                         use a bounded `for` or `while` loop"
                     .to_owned(),
             };
             diagnostics.push(Diagnostic::new(error, decl.name.span));

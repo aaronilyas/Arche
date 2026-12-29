@@ -99,7 +99,7 @@ pub fn check_network_rates(
     };
 
     for cycle in basis {
-        check_cycle(context, net, &param_exprs, internal_rxns, &internal_rates, cycle, req_span, diagnostics, obligations);
+        check_cycle(context, scope, net, &param_exprs, internal_rxns, &internal_rates, cycle, req_span, diagnostics, obligations);
     }
 }
 
@@ -115,7 +115,7 @@ fn type_and_eval<'a>(
     let geometry = Geometry::of_exprs(&[expr], None, scope, context.functions);
     let mut infer = Inference::new(context, scope, geometry, diagnostics);
     let ty = infer.infer(expr);
-    let dim = infer.scalar("rate constant", ty, expr.span).flatten();
+    let dim = infer.scalar("rate constant", &ty, expr.span).flatten();
     let ok = diagnostics.len() == before;
     let eval = if ok {
         let mut visiting = Vec::new();
@@ -170,11 +170,11 @@ fn check_positivity<'a>(
             false
         }
         Ok(_) | Err(Halt::Irreducible) => {
-            let lowered = lower_exact_assumptions(context, net, param_exprs)
-                .and_then(|(eqs, assms)| Some((eqs, assms, lower_exact_expr(context, rate.expr, param_exprs)?)));
+            let lowered = lower_exact_assumptions(context, scope, net, param_exprs)
+                .and_then(|(eqs, assms)| Some((eqs, assms, lower_exact_expr(context, scope, rate.expr, param_exprs)?)));
             if let Some((eqs, assms, code)) = lowered {
                 let text = format!("{src} > 0");
-                let unknowns = if eval.unknowns.is_empty() { collect_unique_symbols(rate.expr, &text) } else { eval.unknowns };
+                let unknowns = if eval.unknowns.is_empty() { collect_unique_symbols(rate.expr, scope, &text) } else { eval.unknowns };
                 let goal = Relation { lhs: code, op: CmpOp::Gt, rhs: vec![Instruction::Number(0.0)] };
                 obligations.push(make_obligation(net, eqs, assms, text, unknowns, goal, req_span));
             } else {
@@ -188,6 +188,7 @@ fn check_positivity<'a>(
 #[allow(clippy::too_many_arguments)]
 fn check_cycle<'a>(
     context: Context<'a>,
+    scope: &Scope,
     net: &NetworkDecl,
     param_exprs: &BTreeMap<&'a str, &'a Expr>,
     internal_rxns: &[&ReactionDecl],
@@ -197,7 +198,7 @@ fn check_cycle<'a>(
     diagnostics: &mut Vec<Diagnostic>,
     obligations: &mut Vec<OracleObligation>,
 ) {
-    let (mut first_span, mut lhs_dim, mut rhs_dim, mut all_dims) = (None, [0i64; 7], [0i64; 7], true);
+    let (mut first_span, mut lhs_dim, mut rhs_dim, mut all_dims) = (None, [Rat::ZERO; 7], [Rat::ZERO; 7], true);
     for (idx, &c) in cycle.iter().enumerate() {
         if c == 0 {
             continue;
@@ -210,16 +211,24 @@ fn check_cycle<'a>(
             all_dims = false;
             continue;
         };
-        let (l, r, exp) = if c > 0 { (df, dr, c) } else { (dr, df, c.saturating_neg()) };
+        let (l, r, exp) = if c > 0 { (df, dr, Rat::from_int(i128::from(c))) } else { (dr, df, Rat::from_int(i128::from(c.saturating_neg()))) };
+        let (le, re) = (l.rational_exponents(), r.rational_exponents());
         for i in 0..7 {
-            lhs_dim[i] = lhs_dim[i].saturating_add(i64::from(l.exponents()[i]).saturating_mul(exp));
-            rhs_dim[i] = rhs_dim[i].saturating_add(i64::from(r.exponents()[i]).saturating_mul(exp));
+            let lr = Rat::new(i128::from(le[i].num()), i128::from(le[i].den())).unwrap_or(Rat::ZERO);
+            let rr = Rat::new(i128::from(re[i].num()), i128::from(re[i].den())).unwrap_or(Rat::ZERO);
+            if let Some(v) = lr.checked_mul(exp).and_then(|p| lhs_dim[i].checked_add(p)) { lhs_dim[i] = v; }
+            if let Some(v) = rr.checked_mul(exp).and_then(|p| rhs_dim[i].checked_add(p)) { rhs_dim[i] = v; }
         }
     }
     if all_dims && lhs_dim != rhs_dim {
-        let clamp = |a: [i64; 7]| Dimension::new(a.map(|v| v.clamp(i64::from(i8::MIN), i64::from(i8::MAX)) as i8));
-        let dist = lhs_dim.iter().zip(&rhs_dim).map(|(&a, &b)| a.saturating_sub(b).unsigned_abs().min(u64::from(u16::MAX)) as u16).fold(0u16, u16::saturating_add);
-        let error = ArcheError::UnitMismatch { operation: "detailed_balance".to_owned(), expected: clamp(lhs_dim), found: clamp(rhs_dim), distance: dist.max(1) };
+        let to_dim = |a: [Rat; 7]| Dimension::from_rational(a.map(|v| {
+            crate::dim_exp::DimExp::new(
+                v.num().clamp(i128::from(i8::MIN), i128::from(i8::MAX)) as i32,
+                v.den().clamp(1, i128::from(u8::MAX)) as i32,
+            ).unwrap_or(crate::dim_exp::DimExp::ZERO)
+        }));
+        let (ld, rd) = (to_dim(lhs_dim), to_dim(rhs_dim));
+        let error = ArcheError::UnitMismatch { operation: "detailed_balance".to_owned(), expected: ld, found: rd, distance: ld.l1_distance(rd).max(1) };
         let diag = Diagnostic::new(error, req_span);
         diagnostics.push(first_span.map_or(diag.clone(), |rel| diag.with_related(rel)));
         return;
@@ -237,7 +246,7 @@ fn check_cycle<'a>(
             obligations.push(unknown_obligation(net, req_span, "exact rational overflow in Wegscheider cycle product"));
         }
         CycleEval::Symbolic => {
-            if let Some(ob) = lower_cycle_obligation(context, net, param_exprs, rates, cycle, req_span) {
+            if let Some(ob) = lower_cycle_obligation(context, scope, net, param_exprs, rates, cycle, req_span) {
                 obligations.push(ob);
             } else {
                 obligations.push(unknown_obligation(net, req_span, "Wegscheider cycle could not be lowered losslessly"));

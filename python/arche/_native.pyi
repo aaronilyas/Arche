@@ -5,6 +5,10 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, NotRequired, TypedDict
 
+# Integer SI exponent `n`, or reduced rational exponent `[num, den]` when fractional.
+DimExp = int | list[int]
+Dimension = list[DimExp]
+
 class PositionDict(TypedDict):
     offset: int
     line: int
@@ -30,7 +34,6 @@ class DiagnosticDict(TypedDict):
     span: SpanDict
     related: SpanDict | None
     severity: float
-    # Where in an imported module the error is; `span` is then that of the import.
     origin: NotRequired[OriginDict]
 
 class CategoryMetricDict(TypedDict):
@@ -50,7 +53,7 @@ class ErrorMetricsDict(TypedDict):
 
 class QuantityDict(TypedDict):
     value: float
-    dimension: list[int]
+    dimension: Dimension
 
 class RelationDict(TypedDict):
     lhs: list[str | dict[str, Any]]
@@ -74,7 +77,7 @@ class SystemEquationsDict(TypedDict):
     system: str
     field: str
     bindings: dict[str, QuantityDict]
-    symbolic: dict[str, list[int] | None]
+    symbolic: dict[str, Dimension | None]
     equations: list[str]
     relations: list[RelationDict]
     equation_spans: list[SpanDict]
@@ -117,19 +120,35 @@ class VerificationReportDict(TypedDict):
     system_equations: list[SystemEquationsDict]
     reaction_networks: list[ReactionNetworkIRDict]
 
+class ComplexValueDict(TypedDict):
+    re: float
+    im: float
+
+RuntimeValueKind = Literal[
+    "Scalar", "Vector", "Matrix", "Bool", "Int", "Rat", "Complex", "Tuple", "List", "Struct", "Enum"
+]
+
 class RuntimeValueDict(TypedDict):
-    kind: Literal["Scalar", "Vector", "Matrix", "Bool"]
-    # In SI base units; a matrix is a list of rows.
-    value: float | list[float] | list[list[float]] | bool
-    # SI exponents in the order m, kg, s, A, K, mol, cd; `None` for a bool.
-    dimension: list[int] | None
+    kind: RuntimeValueKind
+    value: (
+        float
+        | int
+        | bool
+        | list[Any]
+        | ComplexValueDict
+        | dict[str, "RuntimeValueDict"]
+    )
+    # SI exponents in order m, kg, s, A, K, mol, cd; `None` for non-dimensioned/composite kinds.
+    dimension: Dimension | None
+    # Present for `Struct` and `Enum` values.
+    type: NotRequired[str]
+    # Present for `Enum` values.
+    variant: NotRequired[str]
 
 class RunOutcomeDict(TypedDict):
-    # `None` if and only if there are diagnostics.
     value: RuntimeValueDict | None
     diagnostics: list[DiagnosticDict]
 
-# The bundled standard library is always searched after `search_paths`.
 SearchPaths = Sequence[str | os.PathLike[str]] | None
 
 def version() -> str: ...
@@ -140,4 +159,5 @@ def run(
     entry: str,
     inputs: Mapping[str, Any] | None = None,
     search_paths: SearchPaths = None,
+    max_steps: int | None = None,
 ) -> RunOutcomeDict: ...

@@ -1,45 +1,78 @@
-//! The built-in functions and differential operators of the expression language.
-//! Inputs: `&str` function names; outputs: `Option<Function>`.
+//! Built-in mathematical, scientific, complex, list, and differential functions of the Arche language.
+//! Inputs: `&str` function names; outputs: `Option<Function>` and accepted arity bounds.
 
 use crate::units::Dimension;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Function {
-    /// Dimensionless to dimensionless; a non-finite result marks an argument outside its domain or range.
+    /// Dimensionless real (or complex) to dimensionless; non-finite marks domain/range error.
     Transcendental(fn(f64) -> f64),
-    /// Preserves the dimension of a scalar.
+    /// Preserves dimension on scalar/complex, or preserves `int`/`rat`.
     Abs,
-    /// Halves all dimension exponents of a scalar.
+    /// Halves rational dimension exponents on scalar or complex.
     Sqrt,
-    /// Divides by the given dimension; its value is never statically known.
+    /// `atan2(y, x)` for two scalars of the same dimension -> dimensionless angle (rad).
+    Atan2,
+    /// `pow(base, exp)`: general runtime scalar power (dimensionless) or compile-time rational power (dimensioned).
+    Pow,
+    /// `min(a, b)` / `max(a, b)` on two matching ordered numeric values.
+    Min,
+    Max,
+    /// `floor(x)`, `ceil(x)`, `round(x)` on dimensionless scalar, `int`, or `rat`.
+    Floor,
+    Ceil,
+    Round,
+    /// `sum(xs)` / `prod(xs)` over a `List` or `Vector`.
+    Sum,
+    Prod,
+    /// Complex/real projections `re(z)`, `im(z)`, `conj(z)`.
+    Re,
+    Im,
+    Conj,
+    /// Exact rational constructor `rat(n)` or `rat(num, den)`.
+    RatCtor,
+    /// Exact rational numerator/denominator accessors `numer(r)`, `denom(r)` -> `int`.
+    Numer,
+    Denom,
+    /// Complex constructor `complex(re)` or `complex(re, im)`.
+    ComplexCtor,
+    /// Explicit conversions `int(x)` -> `int` and `float(x)` -> dimensionless scalar.
+    IntCast,
+    FloatCast,
+    /// `len(xs)` -> `int` on `List<T>` or `Vector`.
+    Len,
+    /// `push(xs, val)` statement on a mutable `List<T>`.
+    Push,
+    /// Differential operator dividing by the given dimension.
     Derivative(Operator, Dimension),
-    /// Two vectors of the same length to a scalar with the product of their dimensions.
+    /// Vector operations `dot`, `cross`, `norm`.
     Dot,
-    /// Two `vec3` to a `vec3` with the product of their dimensions.
     Cross,
-    /// A vector to its length, with the same dimension.
     Norm,
 }
 
 /// What a differential operator does to the shape of its argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operator {
-    /// `ddt` and `laplacian` act on each component.
     Componentwise,
-    /// Scalar to `vec3`, or to a scalar in one dimension.
     Grad,
-    /// `vec3` to scalar, or scalar to scalar in one dimension.
     Div,
-    /// `vec3` to `vec3`, or scalar to scalar in one dimension.
     Curl,
 }
 
 impl Function {
-    /// The number of arguments.
-    pub const fn arity(self) -> usize {
+    /// Minimum and maximum accepted argument counts `(min, max)`.
+    pub const fn arity_range(self) -> (usize, usize) {
         match self {
-            Self::Dot | Self::Cross => 2,
-            _ => 1,
+            Self::RatCtor | Self::ComplexCtor => (1, 2),
+            Self::Dot
+            | Self::Cross
+            | Self::Atan2
+            | Self::Pow
+            | Self::Min
+            | Self::Max
+            | Self::Push => (2, 2),
+            _ => (1, 1),
         }
     }
 }
@@ -49,12 +82,39 @@ pub fn lookup(name: &str) -> Option<Function> {
     Some(match name {
         "exp" => Function::Transcendental(exp),
         "ln" => Function::Transcendental(f64::ln),
+        "log10" => Function::Transcendental(f64::log10),
+        "log2" => Function::Transcendental(f64::log2),
         "sin" => Function::Transcendental(f64::sin),
         "cos" => Function::Transcendental(f64::cos),
         "tan" => Function::Transcendental(f64::tan),
+        "asin" => Function::Transcendental(f64::asin),
+        "acos" => Function::Transcendental(f64::acos),
+        "atan" => Function::Transcendental(f64::atan),
+        "sinh" => Function::Transcendental(f64::sinh),
+        "cosh" => Function::Transcendental(f64::cosh),
         "tanh" => Function::Transcendental(f64::tanh),
+        "atan2" => Function::Atan2,
+        "pow" => Function::Pow,
+        "min" => Function::Min,
+        "max" => Function::Max,
+        "floor" => Function::Floor,
+        "ceil" => Function::Ceil,
+        "round" => Function::Round,
+        "sum" => Function::Sum,
+        "prod" => Function::Prod,
+        "re" => Function::Re,
+        "im" => Function::Im,
+        "conj" => Function::Conj,
         "abs" => Function::Abs,
         "sqrt" => Function::Sqrt,
+        "rat" => Function::RatCtor,
+        "numer" => Function::Numer,
+        "denom" => Function::Denom,
+        "complex" => Function::ComplexCtor,
+        "int" => Function::IntCast,
+        "float" => Function::FloatCast,
+        "len" => Function::Len,
+        "push" => Function::Push,
         "ddt" => Function::Derivative(Operator::Componentwise, Dimension::TIME),
         "laplacian" => Function::Derivative(Operator::Componentwise, Dimension::AREA),
         "grad" => Function::Derivative(Operator::Grad, Dimension::LENGTH),

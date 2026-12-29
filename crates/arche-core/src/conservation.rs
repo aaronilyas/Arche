@@ -57,7 +57,7 @@ pub fn conserve(
     if quantities.is_empty() {
         return vacuous(format!("trait `{CONSERVES}` declares no quantity"));
     }
-    let mut flows: BTreeMap<[i8; 7], Flows> = BTreeMap::new();
+    let mut flows: BTreeMap<Dimension, Flows> = BTreeMap::new();
     for port in ports {
         let is_connected =
             connected.contains(&(node.name.name.as_str(), port.decl.name.name.as_str()));
@@ -68,7 +68,7 @@ pub fn conserve(
             // The port could belong to any balance, so none can be stated.
             return Vec::new();
         };
-        let (inflows, outflows) = flows.entry(dimension.exponents()).or_default();
+        let (inflows, outflows) = flows.entry(dimension).or_default();
         let side = match port.decl.direction {
             PortDirection::Input => inflows,
             PortDirection::Output => outflows,
@@ -78,11 +78,11 @@ pub fn conserve(
     let known = quantities.iter().all(|(_, ty)| ty.is_some());
     let dimensions = quantities
         .iter()
-        .filter_map(|(_, ty)| ty.and_then(ValueType::dimension));
+        .filter_map(|(_, ty)| ty.as_ref().and_then(ValueType::dimension));
     // Taking the flows out keeps quantities of the same dimension from repeating a balance.
     let balances: Vec<_> = dimensions
         .filter_map(|dimension| {
-            let (inflows, outflows) = flows.remove(&dimension.exponents())?;
+            let (inflows, outflows) = flows.remove(&dimension)?;
             Some(ConservationObligation {
                 diagram: diagram.name.name.clone(),
                 node: node.name.name.clone(),

@@ -1,12 +1,14 @@
-//! What the interpreter computes with: tensors over any scalar arithmetic, be it `f64` or symbolic terms.
-//! Inputs: `Tensor<S>` operands and an `Algebra`; outputs: `Outcome<Tensor<S>>`.
+//! Interpreter values (`Value<S>`, `Tensor<S>`) and scalar `Algebra` trait for numeric and symbolic execution.
+//! Inputs: `Tensor<S>` / `Value<S>` operands and an `Algebra`; outputs: `Outcome<Tensor<S>>`, `Outcome<Value<S>>`.
 
 use crate::ast::{BinaryOp, Expr, UnitExpr};
 use crate::eval::{Halt, Number};
 use crate::functions::{lookup, Function, Operator};
 use crate::geometry::Geometry;
+use crate::rational::Rat;
 use crate::span::Span;
-use crate::types::Shape;
+use crate::types::{Shape, ValueType};
+use std::collections::BTreeMap;
 
 pub type Outcome<T> = Result<T, Halt>;
 
@@ -17,17 +19,48 @@ pub struct Tensor<S> {
     pub items: Vec<S>,
 }
 
+/// Any runtime or symbolic value handled by the interpreter.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value<S> {
     Tensor(Tensor<S>),
     Bool(bool),
+    Int(i64),
+    Rat(Rat),
+    Complex(S, S),
+    Tuple(Vec<Value<S>>),
+    List {
+        elem_ty: Option<ValueType>,
+        items: Vec<Value<S>>,
+    },
+    Struct {
+        name: String,
+        fields: BTreeMap<String, Value<S>>,
+    },
+    Enum {
+        name: String,
+        variant: String,
+        fields: Vec<Value<S>>,
+    },
+}
+
+impl<S> Value<S> {
+    /// Approximate leaf count charged as evaluation work.
+    pub fn step_size(&self) -> usize {
+        match self {
+            Self::Tensor(t) => t.items.len().max(1),
+            Self::Bool(_) | Self::Int(_) | Self::Rat(_) => 1,
+            Self::Complex(_, _) => 2,
+            Self::Tuple(xs) | Self::List { items: xs, .. } => xs.len().max(1),
+            Self::Struct { fields, .. } => fields.len().max(1),
+            Self::Enum { fields, .. } => fields.len().max(1),
+        }
+    }
 }
 
 /// Arithmetic on scalars. Every operation gets the expression it stems from, to report errors there.
 pub trait Algebra {
     type Scalar: Clone;
 
-    /// The steps after which a computation is given up.
     const MAX_STEPS: usize;
 
     fn literal(
@@ -36,9 +69,7 @@ pub trait Algebra {
         value: f64,
         unit: Option<&UnitExpr>,
     ) -> Outcome<Self::Scalar>;
-    /// A plain number, such as a loop counter.
     fn number(&mut self, value: f64, span: Span) -> Self::Scalar;
-    /// The value of a quantity that is not a local variable.
     fn free(&mut self, expr: &Expr, name: &str) -> Outcome<Value<Self::Scalar>>;
     fn negate(&mut self, expr: &Expr, operand: Self::Scalar) -> Outcome<Self::Scalar>;
     fn binary(
@@ -48,8 +79,13 @@ pub trait Algebra {
         lhs: Self::Scalar,
         rhs: Self::Scalar,
     ) -> Outcome<Self::Scalar>;
-    fn power(&mut self, expr: &Expr, base: Self::Scalar, exponent: i8) -> Outcome<Self::Scalar>;
-    /// Applies the built-in scalar function called `name`.
+    fn power(
+        &mut self,
+        expr: &Expr,
+        base: Self::Scalar,
+        exponent: Self::Scalar,
+        int_exp: Option<i8>,
+    ) -> Outcome<Self::Scalar>;
     fn apply(
         &mut self,
         expr: &Expr,
@@ -57,7 +93,14 @@ pub trait Algebra {
         function: Function,
         arg: Self::Scalar,
     ) -> Outcome<Self::Scalar>;
-    /// Applies the differential operator called `name`.
+    fn apply2(
+        &mut self,
+        expr: &Expr,
+        name: &str,
+        function: Function,
+        lhs: Self::Scalar,
+        rhs: Self::Scalar,
+    ) -> Outcome<Self::Scalar>;
     fn differentiate(
         &mut self,
         expr: &Expr,
@@ -66,16 +109,11 @@ pub trait Algebra {
         geometry: Geometry,
         arg: Tensor<Self::Scalar>,
     ) -> Outcome<Tensor<Self::Scalar>>;
-    /// The number that a scalar stands for, on which control flow may depend.
     fn concrete(&mut self, expr: &Expr, scalar: &Self::Scalar) -> Outcome<Number>;
-    /// Replaces the value of an expression that is `Halt::Irreducible`, if it is outside of any function.
     fn recover(&mut self, expr: &Expr, geometry: Geometry) -> Outcome<Value<Self::Scalar>>;
-    /// An error in the program at `span`.
     fn fail(&self, span: Span, reason: String) -> Halt;
-    /// The program needs more steps or deeper nesting than allowed.
     fn exhausted(&self, span: Span, reason: String) -> Halt;
 
-    /// The length of a vector.
     fn norm(&mut self, expr: &Expr, items: Vec<Self::Scalar>) -> Outcome<Self::Scalar> {
         let squares = items.iter().map(|item| (item, item));
         let sum = contract(self, expr, squares)?;
@@ -94,7 +132,6 @@ impl<S: Clone> Tensor<S> {
         }
     }
 
-    /// Applies `f` to every component.
     pub fn map(self, f: impl FnMut(S) -> Outcome<S>) -> Outcome<Self> {
         Ok(Self {
             shape: self.shape,
@@ -102,7 +139,6 @@ impl<S: Clone> Tensor<S> {
         })
     }
 
-    /// The item at `index`: a component, or a row of a matrix.
     pub fn item(&self, index: usize) -> Option<Self> {
         let (shape, _) = self.shape.item()?;
         let size = shape.size();
@@ -114,7 +150,7 @@ impl<S: Clone> Tensor<S> {
     }
 }
 
-/// `lhs + rhs`, `lhs - rhs`, `lhs * rhs` or `lhs / rhs` for operands whose types have been checked.
+/// `lhs op rhs` (`+`, `-`, `*`, `/`, `%`) for type-checked tensor operands.
 pub fn combine<A: Algebra + ?Sized>(
     algebra: &mut A,
     expr: &Expr,
@@ -125,7 +161,6 @@ pub fn combine<A: Algebra + ?Sized>(
     if op == BinaryOp::Mul && lhs.shape != Shape::Scalar && rhs.shape != Shape::Scalar {
         return multiply(algebra, expr, &lhs, &rhs);
     }
-    // Everything else acts on each component, with scalars repeated as needed.
     let shape = lhs.shape.product(rhs.shape).unwrap_or(lhs.shape);
     let size = shape.size();
     let (left, right) = (lhs.items.iter().cycle(), rhs.items.iter().cycle());
@@ -137,7 +172,6 @@ pub fn combine<A: Algebra + ?Sized>(
     })
 }
 
-/// Matrix times matrix or vector: rows of `lhs` times columns of `rhs`.
 fn multiply<A: Algebra + ?Sized>(
     algebra: &mut A,
     expr: &Expr,
@@ -158,7 +192,6 @@ fn multiply<A: Algebra + ?Sized>(
     Ok(Tensor { shape, items })
 }
 
-/// The sum of the products of `pairs`, of which there is at least one.
 pub fn contract<'s, A: Algebra + ?Sized>(
     algebra: &mut A,
     expr: &Expr,
@@ -178,7 +211,6 @@ where
     sum.ok_or(Halt::Irreducible)
 }
 
-/// The cross product of two `vec3`.
 pub fn cross<A: Algebra + ?Sized>(
     algebra: &mut A,
     expr: &Expr,
