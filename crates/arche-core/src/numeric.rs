@@ -22,7 +22,11 @@ impl Numeric<'_> {
         if value.is_finite() {
             return Ok(value);
         }
-        let reason = "value is undefined or out of floating-point range";
+        let reason = if value.is_infinite() {
+            "floating-point overflow (value out of f64 range)"
+        } else {
+            "value is undefined or out of floating-point range"
+        };
         Err(self.fail(expr.span, reason.to_owned()))
     }
 
@@ -97,6 +101,9 @@ impl Algebra for Numeric<'_> {
     }
 
     fn apply(&mut self, expr: &Expr, name: &str, function: Function, arg: f64) -> Outcome<f64> {
+        if matches!(name, "ln" | "log10" | "log2") && arg <= 0.0 {
+            return Err(self.fail(expr.span, "logarithm of non-positive value".to_owned()));
+        }
         let value = match function {
             Function::Transcendental(_) if name == "exp" => arg.exp(),
             Function::Transcendental(function) => function(arg),

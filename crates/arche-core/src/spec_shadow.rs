@@ -7,7 +7,7 @@ use crate::constants;
 use crate::diagnostic::Diagnostic;
 use crate::scope::collect_symbols;
 use crate::span::Span;
-use crate::spec_shadow_walk::check_block_shadowing;
+use crate::spec_shadow_walk::{check_block_shadowing, check_derive_shadowing};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Rejects candidate items that define a `spec`, duplicate or collide with spec items, or shadow
@@ -143,7 +143,24 @@ fn collect_protected_constants(spec_prog: &Program) -> BTreeSet<String> {
                 let mut local: BTreeSet<&str> = f.params.iter().map(|p| p.name.name.as_str()).collect();
                 local.insert("result");
                 for c in &f.contracts { scan_constraint_consts(c, &local, &mut protected); }
-                f.body.walk(&mut |e| scan_expr_consts(e, &local, &mut protected), &mut |_| {});
+                if let Some(db) = &f.derive {
+                    for s in &db.steps {
+                        match &s.kind {
+                            crate::ast::DeriveStepKind::Bind { name, expr, .. } => {
+                                scan_expr_consts(expr, &local, &mut protected);
+                                local.insert(name.name.as_str());
+                            }
+                            crate::ast::DeriveStepKind::Chain { expr } => scan_expr_consts(expr, &local, &mut protected),
+                            crate::ast::DeriveStepKind::Assert { lhs, rhs, .. } => {
+                                scan_expr_consts(lhs, &local, &mut protected);
+                                scan_expr_consts(rhs, &local, &mut protected);
+                            }
+                        }
+                    }
+                    scan_expr_consts(&db.conclude, &local, &mut protected);
+                } else {
+                    f.body.walk(&mut |e| scan_expr_consts(e, &local, &mut protected), &mut |_| {});
+                }
             }
             Item::System(s) => {
                 let mut local: BTreeSet<&str> = s.params.iter().map(|p| p.name.name.as_str()).collect();
@@ -252,7 +269,11 @@ fn check_item_const_shadowing(
                     report(&p.name.name, &format!("function `{}` parameter `{}`", f.name.name, p.name.name), p.name.span);
                 }
             }
-            check_block_shadowing(&f.body, &f.name.name, protected, spec_label, diagnostics);
+            if let Some(db) = &f.derive {
+                check_derive_shadowing(db, &f.name.name, protected, spec_label, diagnostics);
+            } else {
+                check_block_shadowing(&f.body, &f.name.name, protected, spec_label, diagnostics);
+            }
         }
         _ => {}
     }

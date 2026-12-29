@@ -1,7 +1,9 @@
 //! End-to-end static verification of `.arc` source: parse, resolve imports, then check.
 //! Inputs: `&str` source or `&Path`, `&[PathBuf]` search roots; output: `VerificationReport`.
 
-use crate::ast::{ReactionNetworkIR, SpecPropertyIR};
+use crate::ast::{
+    Counterexample, DeriveStepReport, ReactionNetworkIR, SpecPropertyIR, StepStatus,
+};
 use crate::checker::{check_with_main_len, CheckOutcome};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{ConservationObligation, DiagramWire};
@@ -51,6 +53,12 @@ pub struct VerificationReport {
     /// Typechecked `property:` / `forall` test domains declared by `spec` items.
     #[serde(default)]
     pub spec_properties: Vec<SpecPropertyIR>,
+    /// Per-step verification verdicts for `derive` declarations and embedded `derive { ... }` blocks.
+    #[serde(default)]
+    pub derive_steps: Vec<DeriveStepReport>,
+    /// Concrete shrunk counterexamples produced by Tier-1 property testing.
+    #[serde(default)]
+    pub counterexamples: Vec<Counterexample>,
 }
 
 /// Parses and statically checks self-contained `source`; an `import` is an error.
@@ -96,51 +104,47 @@ fn report(resolved: &Resolved) -> VerificationReport {
 }
 
 pub(crate) fn relocate_and_assemble(mut outcome: CheckOutcome, map: &SourceMap) -> VerificationReport {
-    let diagnostics = outcome.diagnostics.into_iter();
-    outcome.diagnostics = diagnostics.map(|d| map.relocate(d)).collect();
-    let position = |d: &Diagnostic| (d.span.start.offset, d.span.end.offset);
-    outcome.diagnostics.sort_by_key(position);
-    for obligation in &mut outcome.obligations {
-        let regime_in_main = map.is_in_main(obligation.regime_span);
-        obligation.span = map.in_main(obligation.span);
-        obligation.regime_span = if regime_in_main {
-            obligation.regime_span
-        } else {
-            obligation.span
-        };
-    }
-    for balance in &mut outcome.conservation {
-        balance.span = map.in_main(balance.span);
-    }
-    for wire in &mut outcome.diagram_wires {
-        wire.span = map.in_main(wire.span);
-    }
-    for system in &mut outcome.system_equations {
-        system.span = map.in_main(system.span);
-        let constraints = system.constraints.iter_mut().map(|c| &mut c.span);
-        for span in system.equation_spans.iter_mut().chain(constraints) {
-            *span = map.in_main(*span);
+    if !map.is_single_file() {
+        let diagnostics = outcome.diagnostics.into_iter();
+        outcome.diagnostics = diagnostics.map(|d| map.relocate(d)).collect();
+        for obligation in &mut outcome.obligations {
+            let regime_in_main = map.is_in_main(obligation.regime_span);
+            obligation.span = map.in_main(obligation.span);
+            obligation.regime_span = if regime_in_main { obligation.regime_span } else { obligation.span };
         }
-    }
-    for net in &mut outcome.reaction_networks {
-        net.span = map.in_main(net.span);
-        for rxn in &mut net.reactions {
-            rxn.span = map.in_main(rxn.span);
+        for balance in &mut outcome.conservation { balance.span = map.in_main(balance.span); }
+        for wire in &mut outcome.diagram_wires { wire.span = map.in_main(wire.span); }
+        for system in &mut outcome.system_equations {
+            system.span = map.in_main(system.span);
+            let constraints = system.constraints.iter_mut().map(|c| &mut c.span);
+            for span in system.equation_spans.iter_mut().chain(constraints) { *span = map.in_main(*span); }
         }
-    }
-    for prop in &mut outcome.spec_properties {
-        prop.span = map.in_main(prop.span);
-        for dom in &mut prop.domains {
-            dom.span = map.in_main(dom.span);
+        for net in &mut outcome.reaction_networks {
+            net.span = map.in_main(net.span);
+            for rxn in &mut net.reactions { rxn.span = map.in_main(rxn.span); }
         }
+        for prop in &mut outcome.spec_properties {
+            prop.span = map.in_main(prop.span);
+            for dom in &mut prop.domains { dom.span = map.in_main(dom.span); }
+        }
+        for step in &mut outcome.derive_steps {
+            step.span = map.in_main(step.span);
+            if let Some(ce) = &mut step.counterexample { ce.span = map.in_main(ce.span); }
+        }
+        for ce in &mut outcome.counterexamples { ce.span = map.in_main(ce.span); }
+    }
+    if outcome.diagnostics.len() > 1 {
+        let position = |d: &Diagnostic| (d.span.start.offset, d.span.end.offset);
+        outcome.diagnostics.sort_by_key(position);
     }
     assemble(outcome)
 }
 
 fn assemble(outcome: CheckOutcome) -> VerificationReport {
+    let has_undecided_step = outcome.derive_steps.iter().any(|s| s.status == StepStatus::Undecided);
     let status = if !outcome.diagnostics.is_empty() {
         Status::Rejected
-    } else if !(outcome.obligations.is_empty() && outcome.conservation.is_empty()) {
+    } else if !(outcome.obligations.is_empty() && outcome.conservation.is_empty() && !has_undecided_step) {
         Status::Conditional
     } else {
         Status::Verified
@@ -156,5 +160,7 @@ fn assemble(outcome: CheckOutcome) -> VerificationReport {
         system_equations: outcome.system_equations,
         reaction_networks: outcome.reaction_networks,
         spec_properties: outcome.spec_properties,
+        derive_steps: outcome.derive_steps,
+        counterexamples: outcome.counterexamples,
     }
 }

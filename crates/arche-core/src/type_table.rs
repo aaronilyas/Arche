@@ -190,6 +190,7 @@ impl TypeTable {
                 }
             }
             ExprKind::Block(block) => self.concretize_block(block, target),
+            ExprKind::Derive(db) => self.concretize(&db.conclude, target),
             ExprKind::Closure(cl) => {
                 if let ValueType::Fn(sig) = target {
                     self.concretize(&cl.body, &sig.1);

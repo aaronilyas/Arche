@@ -2,8 +2,12 @@
 //! Inputs: `&Signature` with arguments, `&Block`, `&Stmt`; outputs: `Outcome<Value<S>>` and `Outcome<Flow<S>>`.
 
 use crate::algebra::{Algebra, Outcome, Value};
-use crate::ast::{Block, Branches, Expr, ExprKind, LetTarget, MatchArm, Stmt, StmtKind};
+use crate::ast::{
+    Block, Branches, DeriveBody, DeriveStepKind, Expr, ExprKind, LetTarget, MatchArm, Stmt,
+    StmtKind,
+};
 use crate::interp::Interpreter;
+use crate::parse_derive::symbolic_only_step_indices;
 use crate::signature::Signature;
 use crate::span::Span;
 use crate::types::ValueType;
@@ -96,6 +100,38 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             Flow::End(Some(value)) => Ok(value),
             _ => Err(self.ill_typed(expr.span)),
         }
+    }
+
+    pub fn derive_value_expected(
+        &mut self,
+        body: &'a DeriveBody,
+        expected: Option<&ValueType>,
+    ) -> Outcome<Value<A::Scalar>> {
+        let outer = self.locals.len();
+        self.blocks += 1;
+        let skipped = symbolic_only_step_indices(body);
+        let result = self.nested(body.span, |interp| {
+            for (idx, step) in body.steps.iter().enumerate() {
+                if skipped.contains(&idx) {
+                    continue;
+                }
+                if let DeriveStepKind::Bind { name, ty, expr } = &step.kind {
+                    let declared = ty.as_ref().and_then(|t| {
+                        ValueType::resolve(interp.context.source, t, interp.context.types, &mut Vec::new())
+                    });
+                    let val = interp.eval_coerced(expr, declared.as_ref())?;
+                    let inferred = declared
+                        .or_else(|| interp.resolved_type(expr.span).cloned())
+                        .or_else(|| interp.shallow_value_type(&val));
+                    let bind_ty = interp.resolved_type(name.span).cloned().or(inferred);
+                    interp.push_local(&name.name, val, bind_ty);
+                }
+            }
+            interp.eval_coerced(&body.conclude, expected)
+        });
+        self.blocks -= 1;
+        self.locals.truncate(outer);
+        result
     }
 
     pub fn branch_value(&mut self, expr: &'a Expr, branches: &'a Branches) -> Outcome<Value<A::Scalar>> {

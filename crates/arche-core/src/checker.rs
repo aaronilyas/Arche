@@ -1,7 +1,10 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
 //! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (`Diagnostic`s, `OracleObligation`s, `ConservationObligation`s, `DiagramWire`s, `SystemEquations`).
 
-use crate::ast::{Ident, Item, Program, ReactionNetworkIR, SpecPropertyIR, SystemDecl};
+use crate::ast::{
+    Counterexample, DeriveStepReport, Ident, Item, Program, ReactionNetworkIR, SpecPropertyIR,
+    SystemDecl,
+};
 use crate::chem_network::check_networks;
 use crate::chem_valence::check_molecules;
 use crate::constants;
@@ -31,24 +34,21 @@ use std::collections::BTreeSet;
 /// lists are empty. Whether equations hold numerically is never checked.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CheckOutcome {
-    /// Errors in source order, without duplicates.
     pub diagnostics: Vec<Diagnostic>,
-    /// Constraints left undecided, by system and then by constraint in source order.
     pub obligations: Vec<OracleObligation>,
-    /// Balances claimed by diagram nodes, by diagram, node, and conserved quantity in source order.
     pub conservation: Vec<ConservationObligation>,
-    /// Resolved wires and hyperedges of every diagram, in source order.
     #[serde(default)]
     pub diagram_wires: Vec<DiagramWire>,
-    /// Lowered equations and constraints of each system of a known field, for consistency checking and simulation.
     #[serde(default)]
     pub system_equations: Vec<SystemEquations>,
-    /// Exact stoichiometry IR and cycle basis of every reaction network, in source order.
     #[serde(default)]
     pub reaction_networks: Vec<ReactionNetworkIR>,
-    /// Typechecked `property:` / `forall` test domains declared by `spec` items.
     #[serde(default)]
     pub spec_properties: Vec<SpecPropertyIR>,
+    #[serde(default)]
+    pub derive_steps: Vec<DeriveStepReport>,
+    #[serde(default)]
+    pub counterexamples: Vec<Counterexample>,
 }
 
 /// Checks `program`, which must have been parsed from `source`. Imports are up to `resolver`.
@@ -80,44 +80,55 @@ fn check_inner(
     main_len: usize,
 ) -> CheckOutcome {
     let mut outcome = CheckOutcome::default();
+    let (mut has_tr, mut has_fi, mut has_sy, mut has_di, mut has_fn, mut has_mo, mut has_ne, mut has_sp, mut has_ty) = (false, false, false, false, false, false, false, false, false);
+    for item in &program.items {
+        match item {
+            Item::Trait(_) => has_tr = true, Item::Field(_) => has_fi = true,
+            Item::System(_) => has_sy = true, Item::Diagram(_) => has_di = true,
+            Item::Function(_) => has_fn = true, Item::Molecule(_) => has_mo = true,
+            Item::Network(_) => has_ne = true, Item::Spec(_) => has_sp = true,
+            Item::Struct(_) | Item::Enum(_) => has_ty = true,
+            Item::Import(_) | Item::Implements(_) => {}
+        }
+    }
     let diagnostics = &mut outcome.diagnostics;
     let report_dups = |cat: &str, f: fn(&Item) -> Option<&Ident>, d: &mut Vec<Diagnostic>| {
         report_duplicates(cat, program.items.iter().filter_map(f), d);
     };
-    report_dups("trait", |i| match i { Item::Trait(d) => Some(&d.name), _ => None }, diagnostics);
-    report_dups("field", |i| match i { Item::Field(d) => Some(&d.name), _ => None }, diagnostics);
-    report_dups("system", |i| match i { Item::System(d) => Some(&d.name), _ => None }, diagnostics);
-    report_dups("diagram", |i| match i { Item::Diagram(d) => Some(&d.name), _ => None }, diagnostics);
-    report_dups("function", function_name, diagnostics);
-    report_dups("molecule", |i| match i { Item::Molecule(d) => Some(&d.name), _ => None }, diagnostics);
-    report_dups("network", |i| match i { Item::Network(d) => Some(&d.name), _ => None }, diagnostics);
-    report_dups("spec", |i| match i { Item::Spec(d) => Some(&d.name), _ => None }, diagnostics);
+    if has_tr { report_dups("trait", |i| match i { Item::Trait(d) => Some(&d.name), _ => None }, diagnostics); }
+    if has_fi { report_dups("field", |i| match i { Item::Field(d) => Some(&d.name), _ => None }, diagnostics); }
+    if has_sy { report_dups("system", |i| match i { Item::System(d) => Some(&d.name), _ => None }, diagnostics); }
+    if has_di { report_dups("diagram", |i| match i { Item::Diagram(d) => Some(&d.name), _ => None }, diagnostics); }
+    if has_fn { report_dups("function", function_name, diagnostics); }
+    if has_mo { report_dups("molecule", |i| match i { Item::Molecule(d) => Some(&d.name), _ => None }, diagnostics); }
+    if has_ne { report_dups("network", |i| match i { Item::Network(d) => Some(&d.name), _ => None }, diagnostics); }
+    if has_sp { report_dups("spec", |i| match i { Item::Spec(d) => Some(&d.name), _ => None }, diagnostics); }
 
-    let types = resolve_types(source, program, diagnostics);
-    let traits = resolve_traits(source, program, &types, diagnostics);
-    let functions = resolve_functions(source, program, &types, diagnostics);
-    let molecules = check_molecules(source, program, diagnostics, &mut outcome.obligations);
+    let types = if has_ty { resolve_types(source, program, diagnostics) } else { Default::default() };
+    let traits = if has_tr { resolve_traits(source, program, &types, diagnostics) } else { Default::default() };
+    let functions = if has_fn { resolve_functions(source, program, &types, diagnostics) } else { Default::default() };
+    let molecules = if has_mo { check_molecules(source, program, diagnostics, &mut outcome.obligations) } else { Default::default() };
     let mut expr_types = TypeTable::default();
     let models = if functions.is_empty() {
         ModelRegistry::default()
     } else {
         ModelRegistry::build(source, program, &traits, &types, &functions, &molecules, &mut expr_types)
     };
-    check_functions(source, &functions, &types, &models, program, &mut expr_types, &mut outcome.diagnostics);
-    let skip_ensures: BTreeSet<&str> = spec_pair
-        .into_iter()
-        .flat_map(|(sp, _, _)| sp.items.iter())
-        .filter_map(|i| match i { Item::Spec(s) => Some(s.functions.iter().map(|f| f.name.name.as_str())), _ => None })
-        .flatten()
-        .collect();
     if !functions.is_empty() {
+        check_functions(source, &functions, &types, &models, program, &mut expr_types, &mut outcome.diagnostics);
+        let skip_ensures: BTreeSet<&str> = spec_pair
+            .into_iter()
+            .flat_map(|(sp, _, _)| sp.items.iter())
+            .filter_map(|i| match i { Item::Spec(s) => Some(s.functions.iter().map(|f| f.name.name.as_str())), _ => None })
+            .flatten()
+            .collect();
         let snap = expr_types.clone();
         let fn_ctx = Context { source, functions: &functions, types: &types, expr_types: &snap, models: &models };
         check_fn_contracts(fn_ctx, program, main_len, &skip_ensures, &mut expr_types, &mut outcome);
     }
-    let snapshot = expr_types.clone();
+    let snapshot = if functions.is_empty() { TypeTable::default() } else { expr_types.clone() };
     let context = Context { source, functions: &functions, types: &types, expr_types: &snapshot, models: &models };
-    let fields = resolve_fields(context, program, &traits, &mut outcome.diagnostics);
+    let fields = if has_fi { resolve_fields(context, program, &traits, &mut outcome.diagnostics) } else { Default::default() };
     let mut diagrams = BTreeSet::new();
     for item in &program.items {
         match item {
@@ -135,16 +146,18 @@ fn check_inner(
             _ => {}
         }
     }
-    check_networks(context, program, &molecules, &mut outcome);
+    if has_ne { check_networks(context, program, &molecules, &mut outcome); }
     if let Some((spec_prog, cand_prog, fallback)) = spec_pair {
         check_spec_conformance(context, spec_prog, cand_prog, &fields, &traits, fallback, &mut expr_types, &mut outcome);
     }
 
-    let offsets = |span: Span| (span.start.offset, span.end.offset);
-    outcome.diagnostics.sort_by_cached_key(|d| {
-        (offsets(d.span), d.error.code(), d.error.to_string(), d.related.map(offsets))
-    });
-    outcome.diagnostics.dedup();
+    if outcome.diagnostics.len() > 1 {
+        let offsets = |span: Span| (span.start.offset, span.end.offset);
+        outcome.diagnostics.sort_by_cached_key(|d| {
+            (offsets(d.span), d.error.code(), d.error.to_string(), d.related.map(offsets))
+        });
+        outcome.diagnostics.dedup();
+    }
     outcome
 }
 
@@ -216,9 +229,12 @@ fn check_regimes(
     errors_before: usize,
     outcome: &mut CheckOutcome,
 ) {
-    let diagnostics = &mut outcome.diagnostics;
+    let obs_before = outcome.obligations.len();
     let mut reported = BTreeSet::new();
     for (index, (constraint, verdict)) in field.envelope.evaluate(context, scope).enumerate() {
+        if matches!(verdict, Verdict::Satisfied | Verdict::Blocked) {
+            continue;
+        }
         let mut symbols = Vec::new();
         collect_symbols(&constraint.lhs, &mut symbols);
         collect_symbols(&constraint.rhs, &mut symbols);
@@ -232,7 +248,7 @@ fn check_regimes(
                 if reported.insert(*name) {
                     let error = unresolved(name, "quantity");
                     let diagnostic = Diagnostic::new(error, system.name.span);
-                    diagnostics.push(diagnostic.with_related(constraint.span));
+                    outcome.diagnostics.push(diagnostic.with_related(constraint.span));
                 }
             }
         }
@@ -240,48 +256,31 @@ fn check_regimes(
         let responsible = responsible_span(system, &symbols);
         match verdict {
             Verdict::Satisfied | Verdict::Blocked => {}
-            Verdict::Violated { .. } | Verdict::Undefined(_)
-                if field.decided_errors.contains(&index) => {}
-            Verdict::Violated {
-                reason,
-                lhs_si,
-                rhs_si,
-                margin,
-            } => {
-                let error =
-                    violation_error(context.source, constraint, reason, lhs_si, rhs_si, margin);
-                diagnostics.push(Diagnostic::new(error, responsible).with_related(constraint.span));
+            Verdict::Violated { .. } | Verdict::Undefined(_) if field.decided_errors.contains(&index) => {}
+            Verdict::Violated { reason, lhs_si, rhs_si, margin } => {
+                let error = violation_error(context.source, constraint, reason, lhs_si, rhs_si, margin);
+                outcome.diagnostics.push(Diagnostic::new(error, responsible).with_related(constraint.span));
             }
-            Verdict::Undefined(errors) => diagnostics.extend(errors.into_iter().map(|d| {
-                // The regime is only undefined for this system's values, so point there.
-                Diagnostic::new(d.error, responsible).with_related(d.span)
-            })),
-            Verdict::IllFormed(errors) => {
-                let caused_here = errors
-                    .into_iter()
-                    .filter(|error| !field.regime_errors.contains(error))
-                    .map(|error| error.with_related(responsible));
-                diagnostics.extend(caused_here);
-            }
-            Verdict::Undecided { unknowns } if resolved => {
+            Verdict::Undefined(errors) => outcome.diagnostics.extend(errors.into_iter().map(|d| Diagnostic::new(d.error, responsible).with_related(d.span))),
+            Verdict::IllFormed(errors) => outcome.diagnostics.extend(errors.into_iter().filter(|e| !field.regime_errors.contains(e)).map(|e| e.with_related(responsible))),
+            Verdict::Undecided { unknowns } if resolved && outcome.diagnostics.len() == errors_before => {
                 if let Some((s, c)) = lowered.and_then(|s| Some((s, s.constraints.get(index)?))) {
                     outcome.obligations.push(obligation(s, c, unknowns));
-                } else if let Ok(fallback) =
-                    standalone_obligation(context, system, constraint, scope, unknowns)
-                {
+                } else if let Ok(fallback) = standalone_obligation(context, system, constraint, scope, unknowns) {
                     outcome.obligations.push(fallback);
-                } else if diagnostics.len() == errors_before && field.regime_errors.is_empty() {
+                } else if outcome.diagnostics.len() == errors_before && field.regime_errors.is_empty() {
                     let error = ArcheError::InvalidExpression {
                         expression: constraint.span.slice(context.source).to_owned(),
-                        reason: "regime constraint could not be lowered for verification"
-                            .to_owned(),
+                        reason: "regime constraint could not be lowered for verification".to_owned(),
                     };
-                    diagnostics
-                        .push(Diagnostic::new(error, responsible).with_related(constraint.span));
+                    outcome.diagnostics.push(Diagnostic::new(error, responsible).with_related(constraint.span));
                 }
             }
             Verdict::Undecided { .. } => {}
         }
+    }
+    if outcome.diagnostics.len() > errors_before {
+        outcome.obligations.truncate(obs_before);
     }
 }
 

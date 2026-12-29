@@ -13,30 +13,22 @@ static FRACTION_TYPE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static ENCODE_FN: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static JSON_LOADS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static JSON_DUMPS: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-static STDLIB_PATH: PyOnceLock<PathBuf> = PyOnceLock::new();
+static STDLIB_PATH: PyOnceLock<[PathBuf; 1]> = PyOnceLock::new();
 
 fn fraction_type<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
-    FRACTION_TYPE
-        .get_or_try_init(py, || Ok(py.import("fractions")?.getattr("Fraction")?.unbind()))
-        .map(|obj| obj.bind(py))
+    FRACTION_TYPE.get_or_try_init(py, || Ok(py.import("fractions")?.getattr("Fraction")?.unbind())).map(|o| o.bind(py))
 }
 
 fn encode_fn<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
-    ENCODE_FN
-        .get_or_try_init(py, || Ok(wrap_pyfunction!(_encode_value, py)?.into_any().unbind()))
-        .map(|obj| obj.bind(py))
+    ENCODE_FN.get_or_try_init(py, || Ok(wrap_pyfunction!(_encode_value, py)?.into_any().unbind())).map(|o| o.bind(py))
 }
 
 fn json_loads<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
-    JSON_LOADS
-        .get_or_try_init(py, || Ok(py.import("json")?.getattr("loads")?.unbind()))
-        .map(|obj| obj.bind(py))
+    JSON_LOADS.get_or_try_init(py, || Ok(py.import("json")?.getattr("loads")?.unbind())).map(|o| o.bind(py))
 }
 
 fn json_dumps<'py>(py: Python<'py>) -> PyResult<&'py Bound<'py, PyAny>> {
-    JSON_DUMPS
-        .get_or_try_init(py, || Ok(py.import("json")?.getattr("dumps")?.unbind()))
-        .map(|obj| obj.bind(py))
+    JSON_DUMPS.get_or_try_init(py, || Ok(py.import("json")?.getattr("dumps")?.unbind())).map(|o| o.bind(py))
 }
 
 /// Return the version of the native kernel.
@@ -53,8 +45,13 @@ fn verify(
     source: String,
     search_paths: Option<Vec<PathBuf>>,
 ) -> PyResult<Bound<'_, PyAny>> {
-    let roots = search_roots(py, search_paths)?;
-    let report = py.detach(|| report_json(&source, &roots));
+    let report = if let Some(paths) = search_paths {
+        let roots = search_roots(py, Some(paths))?;
+        py.detach(|| report_json(&source, &roots))
+    } else {
+        let stdlib = stdlib_slice(py)?;
+        py.detach(|| report_json(&source, stdlib))
+    };
     JsonLoader::new(py)?.load(report)
 }
 
@@ -248,16 +245,25 @@ fn dump_inputs<'py>(
     }
 }
 
+fn stdlib_slice(py: Python<'_>) -> PyResult<&'static [PathBuf]> {
+    let arr = STDLIB_PATH.get_or_try_init(py, || -> PyResult<[PathBuf; 1]> {
+        Ok([py.import("arche.library")?.getattr("STDLIB")?.extract()?])
+    })?;
+    Ok(arr.as_slice())
+}
+
 fn search_roots(py: Python<'_>, paths: Option<Vec<PathBuf>>) -> PyResult<Vec<PathBuf>> {
-    let stdlib = STDLIB_PATH
-        .get_or_try_init(py, || py.import("arche.library")?.getattr("STDLIB")?.extract())?;
+    let stdlib = stdlib_slice(py)?;
     let mut roots = paths.unwrap_or_default();
-    roots.push(stdlib.clone());
+    roots.push(stdlib[0].clone());
     Ok(roots)
 }
 
 fn report_json(source: &str, search_paths: &[PathBuf]) -> serde_json::Result<String> {
-    serde_json::to_string(&arche_core::verify_source_with_paths(source, search_paths))
+    let report = arche_core::verify_source_with_paths(source, search_paths);
+    let mut buf = Vec::with_capacity(2048);
+    serde_json::to_writer(&mut buf, &report)?;
+    Ok(String::from_utf8(buf).unwrap_or_default())
 }
 
 struct JsonLoader<'py>(&'py Bound<'py, PyAny>);

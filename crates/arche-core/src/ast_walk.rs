@@ -2,7 +2,7 @@
 //! Inputs: `&Block`, `&Expr`, and visitor callbacks; outputs: `bool` divergence and visited expressions/types.
 
 use crate::ast::{
-    AssignTarget, Block, Branches, Expr, ExprKind, ForSource, StmtKind, TypeExpr,
+    AssignTarget, Block, Branches, DeriveStepKind, Expr, ExprKind, ForSource, StmtKind, TypeExpr,
 };
 
 impl Branches {
@@ -160,6 +160,22 @@ impl Expr {
                 }
             }
             ExprKind::Block(block) => block.walk(visit, annotation),
+            ExprKind::Derive(body) => {
+                for step in &body.steps {
+                    match &step.kind {
+                        DeriveStepKind::Bind { ty, expr, .. } => {
+                            ty.iter().for_each(&mut *annotation);
+                            expr.walk(visit, annotation);
+                        }
+                        DeriveStepKind::Chain { expr } => expr.walk(visit, annotation),
+                        DeriveStepKind::Assert { lhs, rhs, .. } => {
+                            lhs.walk(visit, annotation);
+                            rhs.walk(visit, annotation);
+                        }
+                    }
+                }
+                body.conclude.walk(visit, annotation);
+            }
         }
     }
 }

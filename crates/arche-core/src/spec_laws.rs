@@ -215,6 +215,9 @@ fn check_spec_laws(
                         span: sys.name.span,
                         regime_span: c.span,
                         function: None,
+                        derive_step: None,
+                        body_definitions: Vec::new(),
+                        diff_vars: std::collections::BTreeMap::new(),
                     });
                 }
                 _ => {}

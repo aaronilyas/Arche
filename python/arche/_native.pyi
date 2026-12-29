@@ -51,6 +51,7 @@ class ErrorMetricsDict(TypedDict):
     expression: CategoryMetricDict
     stoichiometry: CategoryMetricDict
     spec_contract: CategoryMetricDict
+    derive: CategoryMetricDict
 
 class QuantityDict(TypedDict):
     value: float
@@ -62,7 +63,14 @@ class RelationDict(TypedDict):
     rhs: list[str | dict[str, Any]]
 
 ConstraintKind = Literal[
-    "Regime", "Precondition", "Assumption", "Ensures", "Invariant", "DetailedBalance", "StoichiometryUnknown"
+    "Regime",
+    "Precondition",
+    "Assumption",
+    "Ensures",
+    "Invariant",
+    "DeriveStep",
+    "DetailedBalance",
+    "StoichiometryUnknown",
 ]
 
 class OracleObligationDict(TypedDict):
@@ -78,6 +86,9 @@ class OracleObligationDict(TypedDict):
     span: SpanDict
     regime_span: SpanDict
     function: NotRequired[str]
+    derive_step: NotRequired[int]
+    body_definitions: NotRequired[list[str]]
+    diff_vars: NotRequired[dict[str, str]]
 
 class SystemConstraintDict(TypedDict):
     text: str
@@ -142,6 +153,31 @@ class SpecPropertyIRDict(TypedDict):
     assertion: NotRequired[str]
     span: SpanDict
 
+StepStatus = Literal["Proved", "Refuted", "Undecided"]
+
+class CounterexampleDict(TypedDict):
+    inputs: dict[str, float]
+    clause: str
+    actual: NotRequired[float]
+    expected: NotRequired[float]
+    residual: NotRequired[float]
+    reason: str
+    span: SpanDict
+
+class DeriveStepReportDict(TypedDict):
+    derive_name: str
+    step_index: int
+    label: str
+    text: str
+    justification: str
+    tier: str
+    status: StepStatus
+    reason: NotRequired[str]
+    counterexample: NotRequired[CounterexampleDict]
+    obligation_index: NotRequired[int]
+    depends_on: NotRequired[list[int]]
+    span: SpanDict
+
 class VerificationReportDict(TypedDict):
     status: Literal["Verified", "Conditional", "Rejected"]
     diagnostics: list[DiagnosticDict]
@@ -152,6 +188,8 @@ class VerificationReportDict(TypedDict):
     system_equations: list[SystemEquationsDict]
     reaction_networks: list[ReactionNetworkIRDict]
     spec_properties: list[SpecPropertyIRDict]
+    derive_steps: list[DeriveStepReportDict]
+    counterexamples: list[CounterexampleDict]
 
 class ComplexValueDict(TypedDict):
     re: float

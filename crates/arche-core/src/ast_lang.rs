@@ -1,7 +1,7 @@
 //! Syntax nodes of the executable language: imports, types, structs, enums, functions, patterns, blocks, statements.
 //! Inputs: constructed by parser modules; outputs: `ImportDecl`, `TypeExpr`, `StructDecl`, `EnumDecl`, `FnDecl`, `Block`, `Stmt`.
 
-use crate::ast::{BinaryOp, Constraint, Expr, Ident, UnitExpr};
+use crate::ast::{BinaryOp, Constraint, DeriveBody, Expr, Ident, UnitExpr};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 
@@ -92,6 +92,8 @@ pub struct FnDecl {
     #[serde(default)]
     pub contracts: Vec<Constraint>,
     pub body: Block,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derive: Option<Box<DeriveBody>>,
     pub span: Span,
 }
 

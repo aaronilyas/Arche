@@ -169,6 +169,9 @@ impl Parser<'_> {
                 if word == "match" {
                     return self.match_expr();
                 }
+                if word == "derive" && self.peek_at(1).kind == TokenKind::LBrace {
+                    return self.derive_expr();
+                }
                 if word == "true" || word == "false" {
                     let value = word == "true";
                     self.bump();

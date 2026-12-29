@@ -1,7 +1,10 @@
 //! Typing of blocks, `if`, `while`, `for`, `let`, `break`/`continue`, and `return`.
 //! Inputs: `&Block`, `&Stmt`, `&Expr`; outputs: `Typing` of block values and pushed `Diagnostic`s.
 
-use crate::ast::{Block, Branches, Expr, ExprKind, ForSource, Ident, LetTarget, Stmt, StmtKind, TypeExpr};
+use crate::ast::{
+    Block, Branches, DeriveBody, DeriveStepKind, Expr, ExprKind, ForSource, Ident, LetTarget, Stmt,
+    StmtKind, TypeExpr,
+};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::infer::{literal_number, Inference};
@@ -27,6 +30,24 @@ impl Inference<'_> {
             self.report(block.span, reason);
         }
         Typing::Unknown
+    }
+
+    pub fn derive_value_expected(&mut self, body: &DeriveBody, expected: Option<&Typing>) -> Typing {
+        let mut scope = self.scope.clone();
+        for step in &body.steps {
+            match &step.kind {
+                DeriveStepKind::Bind { name, ty, expr } => {
+                    self.let_stmt(&LetTarget::Ident(name.clone()), false, ty.as_ref(), expr, &mut scope);
+                }
+                DeriveStepKind::Chain { expr } => {
+                    self.within(&scope).infer(expr);
+                }
+                DeriveStepKind::Assert { lhs, op, rhs } => {
+                    self.within(&scope).comparison(*op, lhs, rhs);
+                }
+            }
+        }
+        self.within(&scope).tail(&body.conclude, expected)
     }
 
     pub fn effect_block(&mut self, block: &Block, mut scope: Scope) {

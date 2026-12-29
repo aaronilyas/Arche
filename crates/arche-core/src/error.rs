@@ -217,6 +217,14 @@ define_arche_errors! {
         target: String,
         reason: String,
     },
+    #[code("E0018")]
+    #[error("derivation `{derive}` step {step} failed ({justification}): {reason}")]
+    DeriveStepFailed {
+        derive: String,
+        step: usize,
+        justification: String,
+        reason: String,
+    },
 }
 
 impl<'de> Deserialize<'de> for ArcheError {

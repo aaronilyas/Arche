@@ -59,6 +59,7 @@ impl Parser<'_> {
             TokenKind::System => decl.systems.push(self.spec_system_decl()?),
             TokenKind::Diagram => decl.diagrams.push(self.spec_diagram_decl()?),
             _ if self.at_word("fn") => decl.functions.push(self.spec_fn_decl()?),
+            _ if self.at_word("derive") => decl.functions.push(self.spec_derive_decl()?),
             _ if self.at_word("network") => decl.networks.push(self.spec_network_decl()?),
             _ if self.at_word("forall") => decl.properties.push(self.spec_forall_clause(None)?),
             _ if self.clause_keyword("invariant")? => {
@@ -120,6 +121,7 @@ impl Parser<'_> {
             returns,
             field,
             contracts,
+            is_derive: false,
             span: self.span_from(start),
         })
     }
@@ -247,6 +249,7 @@ impl Parser<'_> {
     fn at_spec_clause(&self) -> bool {
         matches!(self.peek().kind, TokenKind::Field | TokenKind::System | TokenKind::Diagram)
             || self.at_word("fn")
+            || self.at_word("derive")
             || self.at_word("network")
             || self.at_word("forall")
             || self.at_keyword_label(SPEC_LABELS)

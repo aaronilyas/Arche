@@ -188,6 +188,7 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             ExprKind::If(branches) => self.branch_value(expr, branches),
             ExprKind::Match(m) => self.match_value(expr, &m.scrutinee, &m.arms),
             ExprKind::Block(block) => self.block_value(expr, block),
+            ExprKind::Derive(db) => self.derive_value_expected(db, None),
         }
     }
 

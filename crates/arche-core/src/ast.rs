@@ -6,6 +6,10 @@ pub use crate::ast_chem::{
     NetworkRequirement, RateSpec, ReactionDecl, ReactionIR, ReactionNetworkIR, SpeciesDecl,
     SpeciesDef, SpeciesIR, StoichTerm,
 };
+pub use crate::ast_derive::{
+    Counterexample, DeriveBody, DeriveStep, DeriveStepKind, DeriveStepReport, Justification,
+    StepStatus,
+};
 pub use crate::ast_lang::{
     AssignTarget, Block, Branches, CallExprNode, ClosureExpr, ClosureParam, EnumDecl,
     EnumVariantDecl, EnumVariantExpr, FieldExpr, FnDecl, FnParam, ForSource, ImportDecl, LetTarget,
@@ -165,6 +169,7 @@ pub enum ConstraintKind {
     Assumption,
     Ensures,
     Invariant,
+    DeriveStep,
     DetailedBalance,
     StoichiometryUnknown,
 }
@@ -254,6 +259,7 @@ pub enum ExprKind {
     If(Box<Branches>),
     Match(Box<MatchExpr>),
     Block(Box<Block>),
+    Derive(Box<DeriveBody>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

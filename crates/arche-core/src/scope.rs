@@ -188,6 +188,24 @@ fn collect<'a>(
             collect_arms(&m.arms, bound, include_callees, out);
         }
         ExprKind::Block(block) => collect_block(block, bound, include_callees, out),
+        ExprKind::Derive(body) => {
+            let outer = bound.len();
+            for step in &body.steps {
+                match &step.kind {
+                    crate::ast::DeriveStepKind::Bind { name, expr, .. } => {
+                        collect(expr, bound, include_callees, out);
+                        bound.push(&name.name);
+                    }
+                    crate::ast::DeriveStepKind::Chain { expr } => collect(expr, bound, include_callees, out),
+                    crate::ast::DeriveStepKind::Assert { lhs, rhs, .. } => {
+                        collect(lhs, bound, include_callees, out);
+                        collect(rhs, bound, include_callees, out);
+                    }
+                }
+            }
+            collect(&body.conclude, bound, include_callees, out);
+            bound.truncate(outer);
+        }
     }
 }
 

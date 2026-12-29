@@ -46,6 +46,7 @@ impl Parser<'_> {
             field,
             contracts,
             body,
+            derive: None,
             span: self.span_from(start),
         })
     }

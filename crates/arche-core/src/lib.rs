@@ -6,6 +6,7 @@
 mod algebra;
 pub mod ast;
 mod ast_chem;
+mod ast_derive;
 mod ast_lang;
 pub mod ast_norm;
 mod ast_spec;
@@ -23,11 +24,16 @@ mod contract_check;
 pub mod contract_ir;
 mod cursor;
 mod declarations;
+mod derive_check;
+mod derive_emit;
+mod derive_guards;
 pub mod diagnostic;
 pub mod diagram;
 pub mod dim_exp;
 pub mod dimension_tags;
 mod elements;
+mod equiv;
+mod equiv_sign;
 pub mod error;
 mod eval;
 mod fn_contracts;
@@ -72,6 +78,7 @@ mod params;
 mod parse_clause;
 mod parse_closure;
 mod parse_condition;
+mod parse_derive;
 mod parse_diagram;
 mod parse_expr;
 mod parse_fn;
@@ -84,6 +91,8 @@ mod parse_stmt;
 mod parse_type;
 mod parse_unit;
 pub mod parser;
+mod prop_sample;
+mod prop_test;
 pub mod quantity;
 pub mod rational;
 pub mod regime;
@@ -101,7 +110,6 @@ mod spec_ensures;
 mod spec_iface;
 mod spec_iface_graph;
 mod spec_laws;
-mod spec_probe;
 mod spec_props;
 mod spec_shadow;
 mod spec_shadow_walk;
@@ -115,7 +123,9 @@ pub mod units;
 pub mod verify;
 
 pub use ast::{
-    ConstraintKind, ReactionIR, ReactionNetworkIR, SpecDomainIR, SpecPropertyIR, SpeciesIR,
+    ConstraintKind, Counterexample, DeriveBody, DeriveStep, DeriveStepKind, DeriveStepReport,
+    Justification, ReactionIR, ReactionNetworkIR, SpecDomainIR, SpecPropertyIR, SpeciesIR,
+    StepStatus,
 };
 pub use contract_ir::{check_contract, extract_contract_ir, ClauseIR, ContractIR};
 pub use checker::{check, CheckOutcome};

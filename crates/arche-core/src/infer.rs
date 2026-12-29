@@ -84,6 +84,7 @@ impl Inference<'_> {
                 ty
             }
             (ExprKind::Block(block), exp) => self.value_block_expected(block, exp),
+            (ExprKind::Derive(db), exp) => self.derive_value_expected(db, exp),
             (ExprKind::Closure(cl), exp) => self.closure(expr, cl, exp),
             _ => self.infer(expr),
         };
@@ -145,19 +146,10 @@ impl Inference<'_> {
             ExprKind::Field(f) => self.field_access(expr, &f.base, &f.field),
             ExprKind::StructLit(sl) => self.struct_lit(expr, &sl.name, &sl.fields),
             ExprKind::EnumVariant(ev) => self.enum_variant(expr, &ev.enum_name, &ev.variant, &ev.args),
-            ExprKind::If(branches) => {
-                let returns = self.returns.take();
-                let ty = self.conditional_expected(expr, branches, None);
-                self.returns = returns;
-                ty
-            }
-            ExprKind::Match(m) => {
-                let returns = self.returns.take();
-                let ty = self.match_expr(expr, &m.scrutinee, &m.arms, None);
-                self.returns = returns;
-                ty
-            }
+            ExprKind::If(branches) => { let r = self.returns.take(); let t = self.conditional_expected(expr, branches, None); self.returns = r; t }
+            ExprKind::Match(m) => { let r = self.returns.take(); let t = self.match_expr(expr, &m.scrutinee, &m.arms, None); self.returns = r; t }
             ExprKind::Block(block) => self.value_block_expected(block, None),
+            ExprKind::Derive(db) => self.derive_value_expected(db, None),
         }
     }
 

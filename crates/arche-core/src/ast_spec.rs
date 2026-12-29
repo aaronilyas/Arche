@@ -34,7 +34,7 @@ pub struct SpecDecl {
     pub span: Span,
 }
 
-/// Required `fn` signature inside a `spec` block (no body).
+/// Required `fn` or `derive` signature inside a `spec` block (no body).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpecFnDecl {
     pub name: Ident,
@@ -42,6 +42,8 @@ pub struct SpecFnDecl {
     pub returns: TypeExpr,
     pub field: Option<Ident>,
     pub contracts: Vec<Constraint>,
+    #[serde(default)]
+    pub is_derive: bool,
     pub span: Span,
 }
 

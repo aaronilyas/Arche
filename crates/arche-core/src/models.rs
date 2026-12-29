@@ -15,7 +15,7 @@ use crate::signature::{Context, Functions};
 use crate::type_defs::TypeDefs;
 use crate::type_table::{span_key, SpanKey, TypeTable};
 use crate::types::{Typing, ValueType};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Composed quantity scope and validity envelope of a `field` before regime evaluation.
 #[derive(Debug, Clone, Default)]
@@ -41,6 +41,8 @@ pub struct ModelRegistry<'a> {
     pub networks: BTreeMap<&'a str, NetworkInfo<'a>>,
     pub molecules: BTreeMap<String, MoleculeInfo>,
     pub closures: BTreeMap<SpanKey, &'a ClosureExpr>,
+    pub traits: BTreeSet<&'a str>,
+    pub specs: BTreeSet<&'a str>,
 }
 
 impl<'a> ModelRegistry<'a> {
@@ -57,10 +59,15 @@ impl<'a> ModelRegistry<'a> {
         let mut reg = Self::default();
         let mut ignored = Vec::new();
         for item in &program.items {
-            if let Item::Field(decl) = item {
-                reg.fields
-                    .entry(decl.name.name.as_str())
-                    .or_insert_with(|| compose_field_scope(source, decl, traits, types, &mut ignored));
+            match item {
+                Item::Field(decl) => {
+                    reg.fields
+                        .entry(decl.name.name.as_str())
+                        .or_insert_with(|| compose_field_scope(source, decl, traits, types, &mut ignored));
+                }
+                Item::Trait(decl) => { reg.traits.insert(decl.name.name.as_str()); }
+                Item::Spec(decl) => { reg.specs.insert(decl.name.name.as_str()); }
+                _ => {}
             }
         }
         for (name, mol) in resolved_molecules {

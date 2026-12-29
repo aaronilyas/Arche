@@ -2,8 +2,8 @@
 //! Inputs: `&Block`/`&Expr`, function name, protected constant set; outputs: `E0017` `Diagnostic`s on exact binding spans.
 
 use crate::ast::{
-    AssignTarget, Block, Branches, Expr, ExprKind, ForSource, Ident, LetTarget, MatchArm, Pattern,
-    StmtKind,
+    AssignTarget, Block, Branches, DeriveBody, DeriveStepKind, Expr, ExprKind, ForSource, Ident,
+    LetTarget, MatchArm, Pattern, StmtKind,
 };
 use crate::ast_norm::spec_err;
 use crate::diagnostic::Diagnostic;
@@ -162,5 +162,39 @@ fn check_expr_shadowing(
             check_arms(&m.arms, fn_name, protected, spec_label, diagnostics);
         }
         ExprKind::Block(blk) => check_block_shadowing(blk, fn_name, protected, spec_label, diagnostics),
+        ExprKind::Derive(db) => {
+            check_derive_shadowing(db, fn_name, protected, spec_label, diagnostics);
+        }
     }
+}
+
+pub(crate) fn check_derive_shadowing(
+    db: &DeriveBody,
+    fn_name: &str,
+    protected: &BTreeSet<String>,
+    spec_label: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for step in &db.steps {
+        match &step.kind {
+            DeriveStepKind::Bind { name, expr, .. } => {
+                check_expr_shadowing(expr, fn_name, protected, spec_label, diagnostics);
+                if protected.contains(&name.name) {
+                    let msg = format!(
+                        "derive step `{}` in `{fn_name}` shadows built-in constant `{}` referenced by spec",
+                        name.name, name.name
+                    );
+                    diagnostics.push(spec_err(spec_label, &name.name, msg, name.span));
+                }
+            }
+            DeriveStepKind::Chain { expr } => {
+                check_expr_shadowing(expr, fn_name, protected, spec_label, diagnostics);
+            }
+            DeriveStepKind::Assert { lhs, rhs, .. } => {
+                check_expr_shadowing(lhs, fn_name, protected, spec_label, diagnostics);
+                check_expr_shadowing(rhs, fn_name, protected, spec_label, diagnostics);
+            }
+        }
+    }
+    check_expr_shadowing(&db.conclude, fn_name, protected, spec_label, diagnostics);
 }

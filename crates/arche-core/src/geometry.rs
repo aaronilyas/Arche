@@ -230,6 +230,19 @@ impl<'a> Detector<'a> {
             ExprKind::If(br) => self.branches(br, expected_list_depth),
             ExprKind::Match(m) => self.match_arms(&m.scrutinee, &m.arms, expected_list_depth),
             ExprKind::Block(b) => self.block(b, expected_list_depth),
+            ExprKind::Derive(db) => {
+                let mut space = false;
+                for step in &db.steps {
+                    match &step.kind {
+                        crate::ast::DeriveStepKind::Bind { expr, .. }
+                        | crate::ast::DeriveStepKind::Chain { expr } => space |= self.expr(expr, 0),
+                        crate::ast::DeriveStepKind::Assert { lhs, rhs, .. } => {
+                            space |= self.expr(lhs, 0) | self.expr(rhs, 0);
+                        }
+                    }
+                }
+                space | self.expr(&db.conclude, expected_list_depth)
+            }
         }
     }
 
@@ -248,6 +261,7 @@ impl<'a> Detector<'a> {
                 .max(br.otherwise.as_ref().and_then(|b| b.tail.as_deref()).map_or(0, |t| self.expr_list_depth(t))),
             ExprKind::Match(m) => m.arms.iter().map(|a| self.expr_list_depth(&a.body)).max().unwrap_or(0),
             ExprKind::Block(b) => b.tail.as_deref().map_or(0, |t| self.expr_list_depth(t)),
+            ExprKind::Derive(db) => self.expr_list_depth(&db.conclude),
             _ => 0,
         }
     }

@@ -6,6 +6,7 @@ use crate::ast_norm::norm_constraint;
 use crate::checker::CheckOutcome;
 use crate::constants;
 use crate::declarations::{redeclaration, unresolved};
+use crate::derive_check::{check_fn_derives, has_embedded_derive};
 use crate::diagnostic::Diagnostic;
 use crate::error::ArcheError;
 use crate::geometry::Geometry;
@@ -34,7 +35,7 @@ pub fn check_fn_contracts(
     for item in &program.items {
         let Item::Function(decl) = item else { continue };
         let is_first = seen.insert(decl.name.name.as_str());
-        if decl.field.is_none() && decl.contracts.is_empty() {
+        if decl.field.is_none() && decl.contracts.is_empty() && decl.derive.is_none() && !has_embedded_derive(&decl.body) {
             continue;
         }
         let emit_obligations = is_first && decl.name.span.start.offset <= main_len;
@@ -123,18 +124,8 @@ fn check_one_fn(
     };
 
     // Typecheck the function's own `requires:` / `assume:` clauses (excluding `ensures:`).
-    let pre_contracts: Vec<Constraint> = decl
-        .contracts
-        .iter()
-        .filter(|c| c.kind != ConstraintKind::Ensures)
-        .cloned()
-        .collect();
-    let ensures_contracts: Vec<Constraint> = decl
-        .contracts
-        .iter()
-        .filter(|c| c.kind == ConstraintKind::Ensures)
-        .cloned()
-        .collect();
+    let pre_contracts: Vec<Constraint> = decl.contracts.iter().filter(|c| c.kind != ConstraintKind::Ensures).cloned().collect();
+    let ensures_contracts: Vec<Constraint> = decl.contracts.iter().filter(|c| c.kind == ConstraintKind::Ensures).cloned().collect();
     let mut fn_contract_ok = vec![true; pre_contracts.len()];
     for (idx, constraint) in pre_contracts.iter().enumerate() {
         let before = outcome.diagnostics.len();
@@ -193,11 +184,17 @@ fn check_one_fn(
             }
         }
     }
-    if check_ensures && !ensures_contracts.is_empty() {
-        check_fn_ensures(
-            context, decl, &ensures_contracts, &all_pres, None, &BTreeMap::new(),
-            emit_obligations, expr_types, outcome,
-        );
+    if check_ensures {
+        if decl.derive.is_some() || has_embedded_derive(&decl.body) {
+            let empty_specs = BTreeSet::new();
+            check_fn_derives(context, decl, &all_pres, &empty_specs, emit_obligations, expr_types, outcome);
+        }
+        if !ensures_contracts.is_empty() {
+            check_fn_ensures(
+                context, decl, &ensures_contracts, &all_pres, None, &BTreeMap::new(),
+                emit_obligations, expr_types, outcome,
+            );
+        }
     }
 }
 
@@ -251,6 +248,9 @@ fn handle_verdict(
                     span: decl.name.span,
                     regime_span: constraint.span,
                     function: Some(decl.name.name.clone()),
+                    derive_step: None,
+                    body_definitions: Vec::new(),
+                    diff_vars: BTreeMap::new(),
                 });
             } else {
                 let err = ArcheError::InvalidExpression {

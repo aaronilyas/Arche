@@ -122,6 +122,11 @@ pub fn resolve_pair(candidate_src: &str, spec_src: &str, search_paths: &[PathBuf
 pub fn resolve(source: &str, file: Option<&Path>, search_paths: &[PathBuf]) -> Resolved {
     let parsed = parse_from(source, 0);
     let imports = imports(&parsed.program);
+    if imports.is_empty() {
+        let mut diagnostics = parsed.diagnostics;
+        if diagnostics.len() > 1 { diagnostics.sort_by_key(|d| d.span.start.offset); }
+        return Resolved { source: source.to_owned(), program: parsed.program, diagnostics, map: SourceMap { main: source.len(), modules: Vec::new() } };
+    }
     let mut resolver = Resolver {
         search_paths,
         resolved: Resolved {
@@ -223,19 +228,16 @@ impl Resolver<'_> {
 
 impl SourceMap {
     /// Byte length of the main source file before any appended imported modules.
-    pub const fn main_len(&self) -> usize {
-        self.main
-    }
+    pub const fn main_len(&self) -> usize { self.main }
+
+    /// Returns whether no external modules or specs were appended beyond the main source.
+    pub const fn is_single_file(&self) -> bool { self.modules.is_empty() }
 
     /// Returns whether `span` resides inside the main source file (not an imported module or locked spec).
-    pub const fn is_in_main(&self, span: Span) -> bool {
-        span.start.offset <= self.main
-    }
+    pub const fn is_in_main(&self, span: Span) -> bool { span.start.offset <= self.main }
 
     /// Replaces a location in a module by the import in the main file that led to it.
-    pub fn in_main(&self, span: Span) -> Span {
-        self.module(span).map_or(span, |module| module.import)
-    }
+    pub fn in_main(&self, span: Span) -> Span { self.module(span).map_or(span, |module| module.import) }
 
     /// Moves a diagnostic into the main file, keeping the actual location as its origin.
     pub fn relocate(&self, mut diagnostic: Diagnostic) -> Diagnostic {

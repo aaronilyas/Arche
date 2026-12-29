@@ -263,6 +263,9 @@ fn unknown_valence_obligation(mol: &MoleculeDecl, atom: &AtomDecl, info: Element
         span: mol.name.span,
         regime_span: atom.span,
         function: None,
+        derive_step: None,
+        body_definitions: Vec::new(),
+        diff_vars: BTreeMap::new(),
     }
 }
 

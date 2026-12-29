@@ -5,15 +5,16 @@ use crate::ast::{CmpOp, Constraint, ConstraintKind, Expr, ExprKind, FnDecl};
 use crate::ast_norm::{norm_expr, spec_err};
 use crate::checker::CheckOutcome;
 use crate::diagnostic::Diagnostic;
+use crate::equiv::{check_equiv, is_expr_defined, EquivVerdict, SignContext};
 use crate::geometry::Geometry;
 use crate::infer::Inference;
 use crate::lowering::reduce_constraint;
+use crate::prop_test::test_fn_ensures;
 use crate::regime::{violation_error, OracleObligation, ValidityEnvelope, Verdict};
 use crate::relation::{Instruction, Relation};
 use crate::scope::{collect_symbols, Scope, Symbol};
 use crate::signature::Context;
 use crate::span::Span;
-use crate::spec_probe::probe_fn_ensures;
 use crate::symbolic::Reducer;
 use crate::type_table::TypeTable;
 use std::collections::BTreeMap;
@@ -74,11 +75,12 @@ pub fn check_fn_ensures(
         }
     }
     let field_label = decl.field.as_ref().map_or_else(|| "fn".to_owned(), |f| f.name.clone());
+    let locals = decl.params.iter().map(|p| p.name.name.clone()).chain(std::iter::once("result".to_owned()));
+    let signs = SignContext::from_constraints(context.source, preconditions).with_locals(locals);
 
     for i in 0..ensures.len() {
         if !ok[i] { continue; }
         let c = &ensures[i];
-        let mut syntactically_identical = false;
         if let Some(ref be) = body_expr {
             let mut red = Reducer::new(context, &scope);
             let (rl, rr) = reduce_constraint(&mut red, c).unwrap_or_else(|_| (c.lhs.clone(), c.rhs.clone()));
@@ -103,14 +105,33 @@ pub fn check_fn_ensures(
                 }
                 _ => {}
             }
-            syntactically_identical = c.op == CmpOp::Eq
+            let defined_ok = is_expr_defined(context.source, be, &[], &signs)
+                && is_expr_defined(context.source, &lhs_sub, &[], &signs)
+                && is_expr_defined(context.source, &rhs_sub, &[], &signs);
+            let syntactically_identical = defined_ok
+                && c.op == CmpOp::Eq
                 && norm_expr(context.source, &lhs_sub) == norm_expr(context.source, &rhs_sub);
-        }
-        if let Some(ce_msg) = probe_fn_ensures(context, decl, c, preconditions, spec_name, domain_hints) {
-            report_ensures_violation(context.source, spec_name, &decl.name.name, c, ce_msg, 0.0, 0.0, 1.0, body_span, outcome);
-            continue;
-        }
-        if syntactically_identical {
+            let equiv_proved = defined_ok
+                && (syntactically_identical
+                    || check_equiv(context.source, &lhs_sub, c.op, &rhs_sub, &[], &signs)
+                        == EquivVerdict::Proved);
+            if syntactically_identical || (decl.derive.is_some() && equiv_proved) {
+                continue;
+            }
+            if !equiv_proved {
+                if let Some(ce) = test_fn_ensures(context, decl, c, preconditions, spec_name, domain_hints, body_span) {
+                    let margin = ce.residual.unwrap_or(1.0);
+                    let reason = ce.reason.clone();
+                    outcome.counterexamples.push(ce);
+                    report_ensures_violation(context.source, spec_name, &decl.name.name, c, reason, 0.0, 0.0, margin, body_span, outcome);
+                    continue;
+                }
+            }
+        } else if let Some(ce) = test_fn_ensures(context, decl, c, preconditions, spec_name, domain_hints, body_span) {
+            let margin = ce.residual.unwrap_or(1.0);
+            let reason = ce.reason.clone();
+            outcome.counterexamples.push(ce);
+            report_ensures_violation(context.source, spec_name, &decl.name.name, c, reason, 0.0, 0.0, margin, body_span, outcome);
             continue;
         }
         if emit_obligations {
@@ -143,6 +164,9 @@ pub fn check_fn_ensures(
                 span: body_span,
                 regime_span,
                 function: Some(decl.name.name.clone()),
+                derive_step: None,
+                body_definitions: if body_defined { vec!["result".to_owned()] } else { Vec::new() },
+                diff_vars: BTreeMap::new(),
             });
         }
     }

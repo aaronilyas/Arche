@@ -1,16 +1,18 @@
-"""Domain-guard and assumption-consistency verification for universal implication proofs (`ensures:` / laws).
-Inputs: `goal`, `assumptions`, `Env`, sign substitutions, and `exact` flag; outputs: refutation/undecided `Outcome` or `None`."""
+"""Domain-guard and assumption-consistency verification for universal implication proofs (`ensures:` / laws / `derive`).
+Inputs: `goal`, `assumptions`, `Env`, sign substitutions, `body_definitions`, `exact`; outputs: refutation/undecided `Outcome` or `None`."""
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
-from sympy import Expr, Symbol
+from sympy import Expr, Pow, Symbol, acos, asin, cos, fraction, log, tan
 
 from arche.oracles.elimination import Inconsistent, eliminate
 from arche.oracles.fn_contract_sat import (
     _eval_relaxed,
     _fourier_motzkin_refute,
+    _guard_nonzero,
     _refute_single,
     _univariate_refute,
 )
@@ -28,6 +30,47 @@ _NEGATE_OP = {"Lt": "Ge", "Le": "Gt", "Gt": "Le", "Ge": "Lt", "Eq": "Ne", "Ne": 
 def is_result_definition(rel: dict[str, Any]) -> bool:
     """Whether `rel` is a function-body definition `result == <expr>`."""
     return rel.get("op") == "Eq" and rel.get("lhs") == [{"Quantity": "result"}]
+
+
+def is_body_definition(rel: dict[str, Any], body_definitions: Collection[str] = ()) -> bool:
+    """Whether `rel` defines `result` or a `derive`-bound variable (`lhs == rhs`), never a trusted precondition."""
+    if rel.get("op") != "Eq":
+        return False
+    lhs = rel.get("lhs")
+    if not isinstance(lhs, list) or len(lhs) != 1 or not isinstance(lhs[0], dict):
+        return False
+    name = lhs[0].get("Quantity")
+    return isinstance(name, str) and (name == "result" or name in body_definitions)
+
+
+def collect_expr_guards(expr: Expr, guards: list[tuple[str, Expr]]) -> None:
+    """Collects singularity/domain guards introduced by symbolic differentiation (e.g. `1 / sqrt(t)` -> `t > 0`)."""
+    for node in expr.atoms(Pow):
+        base, exp = node.as_base_exp()
+        if not base.free_symbols:
+            continue
+        if exp.is_number:
+            if exp < 0:
+                if exp.is_integer is True:
+                    _guard_nonzero(base, guards)
+                else:
+                    guards.append(("Gt", base))
+            elif exp.is_integer is not True:
+                guards.append(("Ge", base))
+        else:
+            guards.append(("Gt", base))
+    for node in expr.atoms(log):
+        if node.args[0].free_symbols:
+            guards.append(("Gt", node.args[0]))
+    for node in expr.atoms(tan):
+        if node.args[0].free_symbols:
+            _guard_nonzero(cos(node.args[0]), guards)
+    for node in (*expr.atoms(asin), *expr.atoms(acos)):
+        if node.args[0].free_symbols:
+            guards.extend((("Ge", node.args[0] + 1), ("Ge", 1 - node.args[0])))
+    _, den = fraction(expr)
+    if den != 1 and den.free_symbols:
+        _guard_nonzero(den, guards)
 
 
 def constraints_unsat(constraints: list[tuple[str, Expr]], *, exact: bool = False) -> str | None:
@@ -126,39 +169,47 @@ def verify_domain_guards(
     finite_fn: Any,
     *,
     exact: bool = False,
+    body_definitions: Collection[str] = (),
 ) -> tuple[str, str] | None:
-    """Verifies assumption consistency and that candidate body / goal domain guards follow from preconditions.
+    """Verifies assumption consistency and that body / derive-binding / goal domain guards follow from preconditions.
 
     Returns `None` if UNSAT-of-negated-goal is sound to run, or `(status, message)` where `status` is
     `"refuted"`, `"inconsistent"`, or `"skip_unsat"`."""
-    body_rels = [r for r in assumptions if is_result_definition(r)]
-    pre_rels = [r for r in assumptions if not is_result_definition(r)]
+    body_defs = set(body_definitions) | {"result"}
+    body_rels = [r for r in assumptions if is_body_definition(r, body_defs)]
+    pre_rels = [r for r in assumptions if not is_body_definition(r, body_defs)]
 
     # 1. Preconditions themselves must not be contradictory.
-    pre_base_env = {k: v for k, v in env.items() if k != "result"}
+    pre_base_env = {k: v for k, v in env.items() if k not in body_defs}
     pre_eval = eval_relation_constraints(pre_rels, pre_base_env, exact=exact)
     if isinstance(pre_eval, str):
         return ("inconsistent", f"inconsistent assumptions: {pre_eval}")
-    pre_constraints, pre_env = pre_eval
-    if pre_constraints and constraints_unsat(pre_constraints, exact=exact) is not None:
+    verified_constraints, verified_env = pre_eval
+    if verified_constraints and constraints_unsat(verified_constraints, exact=exact) is not None:
         return ("inconsistent", "inconsistent assumptions: preconditions are unsatisfiable")
 
-    # 2. Every domain guard introduced by a candidate body (`result = ...`) must be implied by preconditions.
+    # 2. Verify every domain guard of `result = ...` and `derive` bindings sequentially before trusting them.
+    verified_rels = list(pre_rels)
     for brel in body_rels:
         try:
-            _, body_guards = _eval_relaxed(brel["rhs"], pre_env)
+            _, body_guards = _eval_relaxed(brel["rhs"], verified_env)
         except Undefined as error:
-            return ("refuted", f"refuted: function body is undefined ({error})")
+            return ("refuted", f"refuted: function body or binding is undefined ({error})")
         except Undecided:
-            return ("skip_unsat", "undecided: function body could not be symbolically evaluated")
+            return ("skip_unsat", "undecided: function body or binding could not be symbolically evaluated")
         for g_op, g_expr in body_guards:
-            if not guard_implied(g_op, g_expr, pre_constraints, sign_subs, exact=exact):
+            if not guard_implied(g_op, g_expr, verified_constraints, sign_subs, exact=exact):
                 ce = find_guard_counterexample(
-                    g_op, g_expr, pre_constraints, sample_points_fn, finite_fn, exact=exact
+                    g_op, g_expr, verified_constraints, sample_points_fn, finite_fn, exact=exact
                 )
                 if ce is not None:
-                    return ("refuted", f"refuted: function body undefined for {ce}")
-                return ("skip_unsat", "undecided: function body domain requirement not implied by preconditions")
+                    return ("refuted", f"refuted: body or binding undefined for {ce}")
+                return ("skip_unsat", "undecided: body or binding domain requirement not implied by preconditions")
+        verified_rels.append(brel)
+        step_eval = eval_relation_constraints(verified_rels, pre_base_env, exact=exact)
+        if isinstance(step_eval, str):
+            return ("inconsistent", f"inconsistent assumptions: {step_eval}")
+        verified_constraints, verified_env = step_eval
 
     # 3. Full assumptions (preconditions + verified body definitions) must be jointly consistent.
     all_eval = eval_relation_constraints(assumptions, env, exact=exact)

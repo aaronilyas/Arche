@@ -5,6 +5,8 @@ use crate::ast::{Constraint, ConstraintKind, FnDecl, Item, Program, SpecDecl, Sp
 use crate::ast_norm::{item_span, norm_constraint, spec_err};
 use crate::checker::{check_with_specs, CheckOutcome};
 use crate::declarations::{Field, Traits};
+use crate::derive_check::check_fn_derives;
+use crate::derive_guards::block_returns_derive;
 use crate::diagnostic::Diagnostic;
 use crate::fn_contracts::{all_symbols_in_scope, check_extra_fn_preconditions};
 use crate::resolver::resolve_pair;
@@ -116,7 +118,7 @@ pub(crate) fn check_spec_conformance(
             context, spec, cand_prog, fields, traits, fallback_span, expr_types, outcome,
         );
         for req_fn in &spec.functions {
-            check_spec_fn(context, spec_prog, spec, req_fn, cand_prog, fallback_span, &domain_hints, expr_types, outcome);
+            check_spec_fn(context, spec_prog, spec, &spec_names, req_fn, cand_prog, fallback_span, &domain_hints, expr_types, outcome);
         }
         for req_field in &spec.fields {
             check_spec_field(context, spec, req_field, cand_prog, fallback_span, &mut outcome.diagnostics);
@@ -138,6 +140,7 @@ fn check_spec_fn(
     context: Context,
     spec_prog: &Program,
     spec: &SpecDecl,
+    spec_names: &BTreeSet<&str>,
     req: &SpecFnDecl,
     cand_prog: &Program,
     fallback: Span,
@@ -150,10 +153,15 @@ fn check_spec_fn(
         _ => None,
     });
     let Some(cand) = cand else {
-        let msg = format!("missing required function `{}`", req.name.name);
+        let what = if req.is_derive { "derivation" } else { "function" };
+        let msg = format!("missing required {what} `{}`", req.name.name);
         outcome.diagnostics.push(spec_err(&spec.name.name, &req.name.name, msg, fallback).with_related(req.span));
         return;
     };
+    if req.is_derive && cand.derive.is_none() && !block_returns_derive(&cand.body) {
+        let msg = format!("spec `{}` requires `{}` to be a `derive` declaration or return a `derive` block", spec.name.name, req.name.name);
+        outcome.diagnostics.push(spec_err(&spec.name.name, &req.name.name, msg, cand.name.span).with_related(req.span));
+    }
     let (sname, fname) = (&spec.name.name, &req.name.name);
     let resolve = |ty| ValueType::resolve(context.source, ty, context.types, &mut Vec::new());
 
@@ -207,6 +215,7 @@ fn check_spec_fn(
             }
         }
     }
+    check_fn_derives(context, cand, &all_pres, spec_names, true, expr_types, outcome);
     check_fn_ensures(
         context, cand, &spec_ensures, &all_pres, Some(sname), domain_hints, true, expr_types, outcome,
     );

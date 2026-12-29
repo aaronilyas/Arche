@@ -255,7 +255,7 @@ pub(crate) fn make_obligation(
         system: net.name.name.clone(), field: "chemistry".to_owned(), regime, unknowns,
         bindings: BTreeMap::new(), equations, goal, assumptions,
         kind: ConstraintKind::DetailedBalance, span: net.name.span, regime_span: req_span,
-        function: None,
+        function: None, derive_step: None, body_definitions: Vec::new(), diff_vars: BTreeMap::new(),
     }
 }
 
@@ -266,7 +266,8 @@ pub(crate) fn unknown_obligation(net: &NetworkDecl, req_span: Span, reason: &str
         unknowns: vec![net.name.name.clone()], bindings: BTreeMap::new(), equations: Vec::new(),
         goal: Relation { lhs: vec![Instruction::Number(0.0)], op: CmpOp::Eq, rhs: vec![Instruction::Number(1.0)] },
         assumptions: Vec::new(), kind: ConstraintKind::StoichiometryUnknown,
-        span: net.name.span, regime_span: req_span, function: None,
+        span: net.name.span, regime_span: req_span, function: None, derive_step: None,
+        body_definitions: Vec::new(), diff_vars: BTreeMap::new(),
     }
 }
 

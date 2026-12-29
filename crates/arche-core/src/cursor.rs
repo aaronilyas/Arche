@@ -230,7 +230,7 @@ impl<'s> Parser<'s> {
             return false;
         }
         match self.text(tok) {
-            "fn" => self.peek_at(2).kind == LParen,
+            "fn" | "derive" => self.peek_at(2).kind == LParen,
             "import" => matches!(self.peek_at(2).kind, ColonColon | Semi),
             "implements" => matches!(self.peek_at(2).kind, Semi | Eof),
             "struct" | "enum" | "molecule" | "network" | "spec" => {

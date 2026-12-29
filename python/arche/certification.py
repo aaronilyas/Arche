@@ -33,6 +33,8 @@ class Certification:
     conservation_certificates: tuple[Certificate, ...] = ()
     # One per entry of `report["system_equations"]`, in order; empty if the source is rejected.
     consistency_certificates: tuple[Certificate, ...] = ()
+    # Merged Tier-0/1/2 per-step verdicts corresponding to `report["derive_steps"]`.
+    derive_certificates: tuple[dict[str, Any], ...] = ()
 
 
 def _validate_args(timeout: float, max_workers: int | None) -> None:
@@ -72,6 +74,53 @@ def _prepare_consistency(
     return results, deferred
 
 
+def _merge_derive_steps(
+    report: Mapping[str, Any],
+    certificates: Sequence[Certificate],
+) -> tuple[dict[str, Any], ...]:
+    """Merges Tier-2 oracle certificates onto `derive_steps` and propagates earlier step failures to dependents."""
+    obs = report.get("obligations", ())
+    by_step: dict[tuple[str, int], list[Certificate]] = {}
+    for idx, ob in enumerate(obs):
+        if ob.get("kind") == "DeriveStep" and isinstance(ob.get("derive_step"), int) and idx < len(certificates):
+            by_step.setdefault((str(ob.get("system", "")), ob["derive_step"]), []).append(certificates[idx])
+
+    merged: list[dict[str, Any]] = []
+    failed_status: dict[tuple[str, int], str] = {}
+    for raw in report.get("derive_steps", ()):
+        step = dict(raw)
+        dname, sidx = str(step.get("derive_name", "")), int(step.get("step_index", -1))
+        ob_idx = step.get("obligation_index")
+        if step.get("status") == "Undecided":
+            step_certs = by_step.get((dname, sidx), [])
+            if not step_certs and isinstance(ob_idx, int) and 0 <= ob_idx < len(certificates):
+                step_certs = [certificates[ob_idx]]
+            if step_certs:
+                if all(c.passed for c in step_certs):
+                    step["status"] = "Proved"
+                    step["tier"] = "tier2_z3" if any("(z3)" in c.message for c in step_certs) else "tier2_sympy"
+                    step["reason"] = step_certs[0].message
+                else:
+                    bad = next((c for c in step_certs if not c.passed and c.message.startswith(("refuted", "inconsistent"))), None)
+                    bad = bad or next(c for c in step_certs if not c.passed)
+                    step["status"] = "Refuted" if bad.message.startswith(("refuted", "inconsistent")) else "Undecided"
+                    step["tier"] = "tier2_z3" if "(z3)" in bad.message else "tier2_sympy"
+                    step["reason"] = bad.message
+        deps = step.get("depends_on", ())
+        refuted_dep = next((d for d in deps if failed_status.get((dname, d)) == "Refuted"), None)
+        undecided_dep = next((d for d in deps if failed_status.get((dname, d)) == "Undecided"), None)
+        if refuted_dep is not None and step.get("status") != "Refuted":
+            step["status"] = "Refuted"
+            step["reason"] = f"invalidated by earlier refuted step #{refuted_dep}"
+        elif undecided_dep is not None and step.get("status") == "Proved":
+            step["status"] = "Undecided"
+            step["reason"] = f"depends on unproved step #{undecided_dep}"
+        if step.get("status") in ("Refuted", "Undecided"):
+            failed_status[(dname, sidx)] = str(step["status"])
+        merged.append(step)
+    return tuple(merged)
+
+
 def _certify_report(
     report: dict[str, Any],
     timeout: float,
@@ -80,7 +129,8 @@ def _certify_report(
     system_bindings: Mapping[str, Any] | None = None,
 ) -> Certification:
     if report["status"] == "Rejected":
-        return Certification(False, report, (), (), ())
+        derive_certs = tuple(dict(s) for s in report.get("derive_steps", ()))
+        return Certification(False, report, (), (), (), derive_certs)
 
     ob_slots, deferred_obs = _prepare_obligations(report["obligations"])
     eq_slots, deferred_eqs = _prepare_consistency(report.get("system_equations", ()))
@@ -100,12 +150,14 @@ def _certify_report(
         diagram_wires=report.get("diagram_wires", ()),
         system_bindings=system_bindings,
     )
+    derive_certs = _merge_derive_steps(report, certificates)
     passed = (
         all(c.passed for c in certificates)
         and all(c.passed for c in conservation_certs)
         and all(c.passed for c in consistency_certs)
+        and all(s.get("status") == "Proved" for s in derive_certs)
     )
-    return Certification(passed, report, certificates, conservation_certs, consistency_certs)
+    return Certification(passed, report, certificates, conservation_certs, consistency_certs, derive_certs)
 
 
 def _certify_reports(
@@ -144,7 +196,8 @@ def _certify_reports(
     results: list[Certification] = []
     for report, entry in zip(reports, plan):
         if entry is None:
-            results.append(Certification(False, report, (), (), ()))
+            derive_certs = tuple(dict(s) for s in report.get("derive_steps", ()))
+            results.append(Certification(False, report, (), (), (), derive_certs))
             continue
         ob_slots, ob_positions, eq_slots, eq_positions = entry
         for slot_idx, req_idx in ob_positions:
@@ -157,12 +210,14 @@ def _certify_reports(
             report["conservation"],
             diagram_wires=report.get("diagram_wires", ()),
         )
+        derive_certs = _merge_derive_steps(report, certs)
         passed = (
             all(c.passed for c in certs)
             and all(c.passed for c in cons_certs)
             and all(c.passed for c in eq_certs)
+            and all(s.get("status") == "Proved" for s in derive_certs)
         )
-        results.append(Certification(passed, report, certs, cons_certs, eq_certs))
+        results.append(Certification(passed, report, certs, cons_certs, eq_certs, derive_certs))
     return results
 
 

@@ -176,6 +176,9 @@ pub fn standalone_obligation<'a>(
         span: system.name.span,
         regime_span: constraint.span,
         function: None,
+        derive_step: None,
+        body_definitions: Vec::new(),
+        diff_vars: std::collections::BTreeMap::new(),
     })
 }
 
@@ -198,6 +201,9 @@ pub fn obligation(
         span: system.span,
         regime_span: constraint.span,
         function: None,
+        derive_step: None,
+        body_definitions: Vec::new(),
+        diff_vars: std::collections::BTreeMap::new(),
     }
 }
 

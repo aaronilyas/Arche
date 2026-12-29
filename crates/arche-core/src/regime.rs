@@ -77,6 +77,15 @@ pub struct OracleObligation {
     /// Present when this obligation originates from a `fn` contract (`requires:`/`assume:`/`in Field`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function: Option<String>,
+    /// Present when this obligation originates from a `derive` step (0-based step index).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derive_step: Option<usize>,
+    /// Variable names defined by candidate body or `derive` bindings (whose domain guards must be verified, never assumed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub body_definitions: Vec<String>,
+    /// Inferred differentiation variable names by operator (`"ddt"`, `"grad"`, `"laplacian"`) when not literally `t`/`x`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub diff_vars: BTreeMap<String, String>,
 }
 
 /// A `regime:` or `assume:` clause of a system's field in machine form, whatever its static verdict.
@@ -143,26 +152,26 @@ fn evaluate_constraint(context: Context, scope: &Scope, constraint: &Constraint)
     let Constraint { lhs, op, rhs, .. } = constraint;
     let source = context.source;
     let mut diagnostics = Vec::new();
-    let mut local_types = TypeTable::default();
     let geometry = Geometry::of_exprs(&[lhs, rhs], None, scope, context.functions);
-    let ty = Inference {
-        report_undeclared: false,
-        ..Inference::new(context, scope, geometry, &mut diagnostics).with_types(&mut local_types)
-    }
-    .comparison(*op, lhs, rhs);
+    let mut reducer = Reducer::new(context, scope);
+    let bypass = reducer.can_bypass(lhs, geometry) && reducer.can_bypass(rhs, geometry);
+    let mut local_types = TypeTable::default();
+    let ty = if bypass {
+        Inference { report_undeclared: false, ..Inference::new(context, scope, geometry, &mut diagnostics) }
+            .comparison(*op, lhs, rhs)
+    } else {
+        Inference { report_undeclared: false, ..Inference::new(context, scope, geometry, &mut diagnostics).with_types(&mut local_types) }
+            .comparison(*op, lhs, rhs)
+    };
     if !diagnostics.is_empty() {
         return Verdict::IllFormed(diagnostics);
     }
 
-    let mut evaluation = Evaluation {
-        source,
-        scope,
-        unknowns: Vec::new(),
-    };
-    let mut reducer = Reducer::new(context, scope).with_types(&local_types);
-    let sides = if reducer.can_bypass(lhs, geometry) && reducer.can_bypass(rhs, geometry) {
+    let mut evaluation = Evaluation { source, scope, unknowns: Vec::new() };
+    let sides = if bypass {
         evaluation.eval(lhs).and_then(|l| Ok((l, evaluation.eval(rhs)?)))
     } else {
+        reducer = reducer.with_types(&local_types);
         reduce_constraint(&mut reducer, constraint)
             .and_then(|(l, r)| Ok((evaluation.eval(&l)?, evaluation.eval(&r)?)))
     };
@@ -241,6 +250,7 @@ pub fn violation_error(
         | ConstraintKind::Precondition
         | ConstraintKind::Ensures
         | ConstraintKind::Invariant
+        | ConstraintKind::DeriveStep
         | ConstraintKind::DetailedBalance
         | ConstraintKind::StoichiometryUnknown => ArcheError::RegimeViolated {
             regime: text,

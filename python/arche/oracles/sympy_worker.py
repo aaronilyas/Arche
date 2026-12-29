@@ -11,7 +11,7 @@ import signal
 import sys
 from typing import Any
 
-from arche.oracles.prover import prove
+from arche.oracles.derive_oracle import prove_obligation_tier2
 
 # Numbers can grow until memory runs out before the timeout is reached.
 _MEMORY_LIMIT = 2 * 1024**3
@@ -22,7 +22,7 @@ _GRACE = 1.0
 def _handle_request(request: dict[str, Any]) -> tuple[bool, float | None, str]:
     kind = request.get("kind", "obligation")
     if kind == "obligation":
-        return prove(request)
+        return prove_obligation_tier2(request)
     if kind == "consistency":
         from arche.oracles.scipy_oracle import check_numerical_consistency
 

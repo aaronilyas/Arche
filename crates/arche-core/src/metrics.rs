@@ -27,6 +27,8 @@ pub struct ErrorMetrics {
     pub stoichiometry: CategoryMetric,
     #[serde(default)]
     pub spec_contract: CategoryMetric,
+    #[serde(default)]
+    pub derive: CategoryMetric,
 }
 
 impl CategoryMetric {
@@ -66,6 +68,7 @@ impl ErrorMetrics {
                 }
                 ArcheError::StoichiometryViolated { .. } => metrics.stoichiometry.add(severity),
                 ArcheError::SpecContractViolated { .. } => metrics.spec_contract.add(severity),
+                ArcheError::DeriveStepFailed { .. } => metrics.derive.add(severity),
             }
         }
         metrics
@@ -99,6 +102,7 @@ pub fn error_severity(error: &ArcheError) -> f64 {
         // As severe as the smallest dimensional error: no smaller change can repair it.
         ArcheError::TypeMismatch { .. } => distance_severity(1),
         ArcheError::SpecContractViolated { .. } => 1.5,
+        ArcheError::DeriveStepFailed { .. } => 1.25,
     }
 }
 

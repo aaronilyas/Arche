@@ -33,6 +33,7 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
                 return self.match_value_expected(expr, &m.scrutinee, &m.arms, exp);
             }
             (ExprKind::Block(block), exp) => return self.block_value_expected(expr, block, exp),
+            (ExprKind::Derive(db), exp) => return self.derive_value_expected(db, exp),
             _ => {}
         }
         let val = self.eval(expr)?;

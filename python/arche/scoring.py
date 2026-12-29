@@ -30,6 +30,7 @@ CATEGORIES: tuple[str, ...] = (
     "spec_contract",
     "syntax",
     "units",
+    "derive",
     "regime",
     "idealization",
     "diagram",
@@ -42,42 +43,32 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "syntax": 1.0,
     "units": 0.85,
     "diagram": 0.80,
+    "derive": 0.75,
     "regime": 0.65,
     "idealization": 0.30,
     "oracle": 0.50,
     "conservation": 0.40,
 }
 
-# Mapping of Arche compiler error codes E0001-E0017 to tiered scoring categories.
+# Mapping of Arche compiler error codes E0001-E0018 to tiered scoring categories.
 _CATEGORY_BY_CODE_OR_KIND: dict[str, str] = {
-    "E0001": "syntax", "SyntaxError": "syntax",
-    "E0002": "units", "UnitMismatch": "units",
-    "E0003": "units", "TraitMissing": "units",
-    "E0004": "regime", "RegimeViolated": "regime",
-    "E0005": "diagram", "DiagramPortMismatch": "diagram",
-    "E0006": "oracle", "OracleFailed": "oracle",
-    "E0007": "units", "UnresolvedName": "units",
-    "E0008": "units", "DuplicateDefinition": "units",
-    "E0009": "units", "InvalidExpression": "units",
-    "E0010": "diagram", "DiagramPortDangling": "diagram",
-    "E0011": "idealization", "IdealizationViolated": "idealization",
-    "E0012": "units", "ImportFailed": "units",
-    "E0013": "units", "TypeMismatch": "units",
-    "E0014": "units", "RuntimeFailed": "units",
+    "E0001": "syntax", "SyntaxError": "syntax", "E0002": "units", "UnitMismatch": "units",
+    "E0003": "units", "TraitMissing": "units", "E0004": "regime", "RegimeViolated": "regime",
+    "E0005": "diagram", "DiagramPortMismatch": "diagram", "E0006": "oracle", "OracleFailed": "oracle",
+    "E0007": "units", "UnresolvedName": "units", "E0008": "units", "DuplicateDefinition": "units",
+    "E0009": "units", "InvalidExpression": "units", "E0010": "diagram", "DiagramPortDangling": "diagram",
+    "E0011": "idealization", "IdealizationViolated": "idealization", "E0012": "units", "ImportFailed": "units",
+    "E0013": "units", "TypeMismatch": "units", "E0014": "units", "RuntimeFailed": "units",
     "E0015": "conservation", "StoichiometryViolated": "conservation",
     "E0016": "regime", "DetailedBalanceViolated": "regime",
     "E0017": "spec_contract", "SpecContractViolated": "spec_contract",
+    "E0018": "derive", "DeriveStepFailed": "derive",
 }
 
 _METRICS_CATEGORY_MAP: tuple[tuple[str, str], ...] = (
-    ("spec_contract", "spec_contract"),
-    ("syntax", "syntax"),
-    ("dimension", "units"),
-    ("name", "units"),
-    ("expression", "units"),
-    ("diagram", "diagram"),
-    ("regime", "regime"),
-    ("idealization", "idealization"),
+    ("spec_contract", "spec_contract"), ("syntax", "syntax"), ("dimension", "units"),
+    ("name", "units"), ("expression", "units"), ("diagram", "diagram"),
+    ("derive", "derive"), ("regime", "regime"), ("idealization", "idealization"),
     ("stoichiometry", "conservation"),
 )
 
@@ -137,9 +128,7 @@ def _has_equations(sys_eq: Mapping[str, Any]) -> bool:
     return bool(sys_eq.get("equations") or sys_eq.get("relations"))
 
 
-def _apply_metrics_fallback(
-    metrics: Any, breakdown: dict[str, float], resolved_weights: Mapping[str, float]
-) -> None:
+def _apply_metrics_fallback(metrics: Any, breakdown: dict[str, float], resolved_weights: Mapping[str, float]) -> None:
     if not isinstance(metrics, Mapping):
         return
     for metric_key, category in _METRICS_CATEGORY_MAP:
@@ -162,20 +151,23 @@ def _certificate_severity(certificate: Certificate | None, *, pending: float, sc
 
 
 def _tiered_reward(breakdown: Mapping[str, float]) -> float:
-    """Strictly tiered RL reward in `[-1.0, 1.0]`: spec_contract -> syntax -> units -> regimes -> oracle -> conservation."""
+    """Strictly tiered RL reward in `[-1.0, 1.0]`: spec -> syntax -> units -> derive (< 0) -> regimes -> oracle -> conservation."""
     spec_contract = breakdown["spec_contract"]
     syntax = breakdown["syntax"]
     units_diagram = breakdown["units"] + breakdown["diagram"]
+    derive = breakdown["derive"]
     regimes = breakdown["regime"] + breakdown["idealization"]
     oracle = breakdown["oracle"]
     conservation = breakdown["conservation"]
 
     if spec_contract > 0.0:
-        return -0.8 - 0.2 * _saturate(spec_contract + 0.1 * (syntax + units_diagram + regimes + oracle + conservation))
+        return -0.8 - 0.2 * _saturate(spec_contract + 0.1 * (syntax + units_diagram + derive + regimes + oracle + conservation))
     if syntax > 0.0:
-        return -0.6 - 0.4 * _saturate(syntax + 0.1 * (units_diagram + regimes + oracle + conservation))
+        return -0.6 - 0.4 * _saturate(syntax + 0.1 * (units_diagram + derive + regimes + oracle + conservation))
     if units_diagram > 0.0:
-        return -0.2 - 0.4 * _saturate(units_diagram + 0.1 * (regimes + oracle + conservation))
+        return -0.2 - 0.4 * _saturate(units_diagram + 0.1 * (derive + regimes + oracle + conservation))
+    if derive > 0.0:
+        return -0.10 - 0.45 * _saturate(derive + 0.1 * (regimes + oracle + conservation))
     if regimes > 0.0:
         return 0.25 - 0.45 * _saturate(regimes + 0.1 * (oracle + conservation))
     if oracle > 0.0:
@@ -201,6 +193,7 @@ def score_verification(
     resolved_weights = _resolve_weights(weights)
     breakdown: dict[str, float] = {category: 0.0 for category in CATEGORIES}
     raw_spans: list[tuple[int, int, float, str, str, str, float]] = []
+    covered_derive_spans: set[tuple[int, int]] = set()
 
     def add_span(
         span: Mapping[str, Any] | None, weighted: float, code: str, kind: str, category: str, severity: float
@@ -208,6 +201,8 @@ def score_verification(
         offsets = extract_offsets(span)
         if offsets is not None and weighted > 0.0:
             raw_spans.append((offsets[0], offsets[1], weighted, code, kind, category, severity))
+            if category == "derive":
+                covered_derive_spans.add(offsets)
 
     diagnostics = tuple(report.get("diagnostics", ()))
     for diag in diagnostics:
@@ -227,72 +222,72 @@ def score_verification(
         scale = 0.5 if obligation.get("kind") == "Assumption" else 1.0
         severity = _certificate_severity(cert, pending=0.25, scale=scale)
         if severity > 0.0:
-            weighted = resolved_weights["oracle"] * severity
-            breakdown["oracle"] += weighted
-            kind = "OraclePending" if cert is None else "OracleFailed"
+            is_derive = obligation.get("kind") == "DeriveStep"
+            category = "derive" if is_derive else "oracle"
+            weighted = resolved_weights[category] * severity
+            breakdown[category] += weighted
+            code = "E0018" if is_derive else "E0006"
+            kind = (
+                ("DeriveStepPending" if cert is None else "DeriveStepFailed")
+                if is_derive
+                else ("OraclePending" if cert is None else "OracleFailed")
+            )
             ob_span = (
                 obligation.get("span")
-                if obligation.get("kind") in ("Ensures", "Invariant")
+                if obligation.get("kind") in ("Ensures", "Invariant", "DeriveStep")
                 else obligation.get("regime_span")
             ) or obligation.get("span")
-            add_span(ob_span, weighted, "E0006", kind, "oracle", severity)
+            add_span(ob_span, weighted, code, kind, category, severity)
     for extra in certificates[len(obligations) :]:
-        severity = _certificate_severity(extra, pending=0.0)
-        if severity > 0.0:
+        if (severity := _certificate_severity(extra, pending=0.0)) > 0.0:
             breakdown["oracle"] += resolved_weights["oracle"] * severity
+
+    for step in report.get("derive_steps", ()):
+        status = step.get("status")
+        if status == "Proved":
+            continue
+        offsets = extract_offsets(step.get("span"))
+        ob_idx = step.get("obligation_index")
+        if status == "Undecided" and isinstance(ob_idx, int) and 0 <= ob_idx < len(obligations):
+            continue
+        if offsets is not None and offsets in covered_derive_spans:
+            continue
+        severity = 1.0 if status == "Refuted" else 0.5
+        kind = "DeriveStepFailed" if status == "Refuted" else "DeriveStepPending"
+        weighted = resolved_weights["derive"] * severity
+        breakdown["derive"] += weighted
+        add_span(step.get("span"), weighted, "E0018", kind, "derive", severity)
 
     sys_eqs = tuple(report.get("system_equations", ()))
     consistency_pending = 0.25 if require_consistency else 0.0
     for idx, sys_eq in enumerate(sys_eqs):
         cert = consistency_certificates[idx] if idx < len(consistency_certificates) else None
-        pending = consistency_pending if _has_equations(sys_eq) else 0.0
-        severity = _certificate_severity(cert, pending=pending)
+        severity = _certificate_severity(cert, pending=consistency_pending if _has_equations(sys_eq) else 0.0)
         if severity > 0.0:
             weighted = resolved_weights["oracle"] * severity
             breakdown["oracle"] += weighted
-            kind = "ConsistencyPending" if cert is None else "EquationInconsistent"
-            add_span(sys_eq.get("span"), weighted, "E0006", kind, "oracle", severity)
+            add_span(sys_eq.get("span"), weighted, "E0006", "ConsistencyPending" if cert is None else "EquationInconsistent", "oracle", severity)
     for extra in consistency_certificates[len(sys_eqs) :]:
-        severity = _certificate_severity(extra, pending=0.0)
-        if severity > 0.0:
+        if (severity := _certificate_severity(extra, pending=0.0)) > 0.0:
             breakdown["oracle"] += resolved_weights["oracle"] * severity
 
     balances = tuple(report.get("conservation", ()))
     for idx, balance in enumerate(balances):
         cert = conservation_certificates[idx] if idx < len(conservation_certificates) else None
-        severity = _certificate_severity(cert, pending=0.5)
-        if severity > 0.0:
+        if (severity := _certificate_severity(cert, pending=0.5)) > 0.0:
             weighted = resolved_weights["conservation"] * severity
             breakdown["conservation"] += weighted
-            kind = "ConservationObligation" if cert is None else "ConservationViolated"
-            add_span(balance.get("span"), weighted, "CONS", kind, "conservation", severity)
+            add_span(balance.get("span"), weighted, "CONS", "ConservationObligation" if cert is None else "ConservationViolated", "conservation", severity)
     for extra in conservation_certificates[len(balances) :]:
-        severity = _certificate_severity(extra, pending=0.0)
-        if severity > 0.0:
+        if (severity := _certificate_severity(extra, pending=0.0)) > 0.0:
             breakdown["conservation"] += resolved_weights["conservation"] * severity
 
     total_span_weight = sum(entry[2] for entry in raw_spans)
     raw_spans.sort(key=lambda item: (item[0], item[1], item[3], item[4]))
     span_penalties = tuple(
-        SpanPenalty(
-            start_offset=s,
-            end_offset=e,
-            weight=(raw_w / total_span_weight) if total_span_weight > 0.0 else 0.0,
-            code=code,
-            kind=kind,
-            category=cat,
-            severity=sev,
-        )
+        SpanPenalty(s, e, (raw_w / total_span_weight) if total_span_weight > 0.0 else 0.0, code, kind, cat, sev)
         for s, e, raw_w, code, kind, cat, sev in raw_spans
     )
-
     total_error = _saturate(sum(breakdown.values()))
     should_update = total_error >= threshold
-    return ErrorSignal(
-        total_error=total_error,
-        reward=_tiered_reward(breakdown),
-        breakdown=breakdown,
-        span_penalties=span_penalties,
-        should_update=should_update,
-        update_scale=total_error if should_update else 0.0,
-    )
+    return ErrorSignal(total_error, _tiered_reward(breakdown), breakdown, span_penalties, should_update, total_error if should_update else 0.0)

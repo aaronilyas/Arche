@@ -19,7 +19,7 @@ use crate::scope::{Scope, Symbol};
 use crate::signature::Context;
 use crate::span::Span;
 use crate::spec_ensures::unreduced_goal;
-use crate::spec_probe::{called_cand_fn_span, probe_property_assertion};
+use crate::prop_test::{called_cand_fn_span, test_property_assertion};
 use crate::symbolic::Reducer;
 use crate::type_table::TypeTable;
 use crate::types::Typing;
@@ -81,10 +81,12 @@ pub(crate) fn check_one_property(
             let err = Typing::Bool.conflict("property", &found);
             outcome.diagnostics.push(Diagnostic::new(err, expr.span));
         } else if outcome.diagnostics.len() == before {
-            let probed_ok = probe_property_assertion(
-                context, spec, &domains, expr, cand_prog, fallback_span, outcome,
-            );
-            if probed_ok && !domains.is_empty() {
+            let target_span = called_cand_fn_span(expr, cand_prog).unwrap_or(fallback_span);
+            if let Some(ce) = test_property_assertion(context, spec, &domains, expr, target_span) {
+                let msg = ce.reason.clone();
+                outcome.counterexamples.push(ce);
+                outcome.diagnostics.push(spec_err(&spec.name.name, "property", msg, target_span).with_related(expr.span));
+            } else if !domains.is_empty() {
                 lower_property_obligation(
                     context, spec, &scope, &domains, expr, cand_prog, fallback_span, expr_types, outcome,
                 );
@@ -178,5 +180,8 @@ fn lower_property_obligation(
         span: target_span,
         regime_span: target_span,
         function: None,
+        derive_step: None,
+        body_definitions: Vec::new(),
+        diff_vars: BTreeMap::new(),
     });
 }

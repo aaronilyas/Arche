@@ -33,9 +33,13 @@ def _encode_request(obligation: Mapping[str, Any], timeout: float) -> bytes:
         "goal": obligation["goal"],
         "assumptions": obligation["assumptions"],
         "bindings": {name: quantity["value"] for name, quantity in obligation["bindings"].items()},
+        "unknowns": list(obligation.get("unknowns", ())),
         "exact": obligation.get("kind") == "DetailedBalance",
         "fn_contract": (obligation.get("function") is not None)
-        and (obligation.get("kind") not in ("Ensures", "Invariant")),
+        and (obligation.get("kind") not in ("Ensures", "Invariant", "DeriveStep")),
+        "derive_step": obligation.get("derive_step"),
+        "body_definitions": list(obligation.get("body_definitions", ())),
+        "diff_vars": dict(obligation.get("diff_vars", {})),
         "timeout": min(timeout, 1e6),
     }
     return json.dumps(request, allow_nan=False).encode() + b"\n"

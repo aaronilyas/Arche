@@ -10,7 +10,7 @@ from typing import Any, NamedTuple
 from sympy import Expr, Rational, Symbol, expand
 
 from arche.oracles.elimination import Inconsistent, eliminate
-from arche.oracles.ensures_guards import is_result_definition, verify_domain_guards
+from arche.oracles.ensures_guards import is_body_definition, verify_domain_guards
 from arche.oracles.fn_contract_sat import _eval_relaxed, check_fn_contract_sat
 from arche.oracles.postfix import Env, Undefined, evaluate, is_opaque
 from arche.oracles.signs import Undecided, constant, nonzero, positive, vanishes
@@ -38,18 +38,23 @@ def prove(request: dict[str, Any]) -> Outcome:
     """Proves or refutes the goal; whatever goes wrong on the way leaves it undecided."""
     env: Env = {}
     exact, fn_contract, unused = False, False, 0
+    body_defs: tuple[str, ...] = ()
     try:
         exact = bool(request.get("exact", False))
         fn_contract = bool(request.get("fn_contract", False))
+        body_defs = tuple(request.get("body_definitions", ()))
         env = {name: number(value) for name, value in request["bindings"].items()}
         unused = eliminate(request["assumptions"], env, exact=exact)
         outcome = _judge(request["goal"], env, unused, exact=exact)
         if not fn_contract:
+            if outcome.passed and (body_defs or any(is_body_definition(r) for r in request["assumptions"])):
+                pre_rels = [r for r in request["assumptions"] if not is_body_definition(r, body_defs)]
+                sign_subs = _extract_sign_subs(pre_rels, env, exact=exact)
+                guard_issue = verify_domain_guards(request["goal"], request["assumptions"], env, sign_subs, _sample_points, _finite, exact=exact, body_definitions=body_defs)
+                if guard_issue is not None:
+                    return Outcome(False, None, guard_issue[1])
             if not outcome.passed and unused > 0:
-                resolved = _resolve_with_assumptions(
-                    request["goal"], request["assumptions"], env, outcome, exact=exact
-                )
-                if resolved is not None:
+                if (resolved := _resolve_with_assumptions(request["goal"], request["assumptions"], env, outcome, exact=exact, body_definitions=body_defs)) is not None:
                     return resolved
             return outcome
         if outcome.passed or outcome.residual is not None:
@@ -62,37 +67,35 @@ def prove(request: dict[str, Any]) -> Outcome:
     except Undecided as error:
         if fn_contract:
             return Outcome(*check_fn_contract_sat(request["goal"], request["assumptions"], env, exact=exact))
-        if unused > 0:
-            proved = _prove_with_sign_assumptions(request["goal"], request["assumptions"], env, exact=exact)
-            if proved is not None:
-                return proved
+        if unused > 0 and (proved := _prove_with_sign_assumptions(request["goal"], request["assumptions"], env, exact=exact, body_definitions=body_defs)) is not None:
+            return proved
         return Outcome(False, None, f"undecided: {error}")
     except Exception as error:  # including RecursionError and MemoryError
         return Outcome(False, None, f"undecided: SymPy failed with {type(error).__name__}")
 
 
 def _resolve_with_assumptions(
-    goal: dict[str, Any], assumptions: list[dict[str, Any]], env: Env, outcome: Outcome, *, exact: bool = False
+    goal: dict[str, Any], assumptions: list[dict[str, Any]], env: Env, outcome: Outcome,
+    *, exact: bool = False, body_definitions: tuple[str, ...] = (),
 ) -> Outcome | None:
     """Checks `assumptions => goal` via guarded UNSAT of `assumptions && !goal`, sign bounds, or counterexamples."""
-    pre_rels = [r for r in assumptions if not is_result_definition(r)]
-    sign_subs = _extract_sign_subs(pre_rels or assumptions, env, exact=exact)
+    pre_rels = [r for r in assumptions if not is_body_definition(r, body_definitions)]
+    sign_subs = _extract_sign_subs(pre_rels, env, exact=exact)
     guard_issue = verify_domain_guards(
-        goal, assumptions, env, sign_subs, _sample_points, _finite, exact=exact
+        goal, assumptions, env, sign_subs, _sample_points, _finite, exact=exact, body_definitions=body_definitions
     )
     if guard_issue is not None:
         status, msg = guard_issue
         if status in ("refuted", "inconsistent"):
             return Outcome(False, None, msg)
-        # Body/goal domain guards could not be proved implied; never use UNSAT-of-negated-goal.
-        if (proved := _prove_with_sign_assumptions(goal, assumptions, env, exact=exact)) is not None:
+        if (proved := _prove_with_sign_assumptions(goal, assumptions, env, exact=exact, body_definitions=body_definitions)) is not None:
             return proved
         return Outcome(False, None, msg)
     neg_goal = {**goal, "op": _NEGATE_OP[goal["op"]]}
     sat_ok, _, _ = check_fn_contract_sat(neg_goal, assumptions, env, exact=exact)
     if not sat_ok:
         return Outcome(True, None, "proved: implied by assumptions")
-    if (proved := _prove_with_sign_assumptions(goal, assumptions, env, exact=exact)) is not None:
+    if (proved := _prove_with_sign_assumptions(goal, assumptions, env, exact=exact, body_definitions=body_definitions)) is not None:
         return proved
     if outcome.message.startswith("undecided"):
         return _counterexample_with_assumptions(goal, assumptions, env, exact=exact)
@@ -100,11 +103,12 @@ def _resolve_with_assumptions(
 
 
 def _prove_with_sign_assumptions(
-    goal: dict[str, Any], assumptions: list[dict[str, Any]], env: Env, *, exact: bool = False
+    goal: dict[str, Any], assumptions: list[dict[str, Any]], env: Env,
+    *, exact: bool = False, body_definitions: tuple[str, ...] = (),
 ) -> Outcome | None:
     """Soundly substitutes positive/negative symbol assumptions from linear bounds, re-eliminates, and re-attempts proof."""
-    pre_rels = [r for r in assumptions if not is_result_definition(r)]
-    sign_subs = _extract_sign_subs(pre_rels or assumptions, env, exact=exact)
+    pre_rels = [r for r in assumptions if not is_body_definition(r, body_definitions)]
+    sign_subs = _extract_sign_subs(pre_rels, env, exact=exact)
     if not sign_subs:
         return None
     signed_env: Env = {k: Term(t.value.xreplace(sign_subs), t.magnitude) for k, t in env.items()}

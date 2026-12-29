@@ -16,7 +16,7 @@ impl Parser<'_> {
             return Ok(constraints);
         }
         self.comparison_chain(kind, &mut constraints)?;
-        while self.eat(TokenKind::AndAnd) {
+        while self.eat(TokenKind::AndAnd) || self.eat(TokenKind::Comma) {
             self.comparison_chain(kind, &mut constraints)?;
         }
         Ok(constraints)
@@ -26,9 +26,18 @@ impl Parser<'_> {
     fn clause_has_alternatives(&self) -> bool {
         let mut depth = 0usize;
         for ahead in 0.. {
-            match self.peek_at(ahead).kind {
+            let tok = self.peek_at(ahead);
+            match tok.kind {
                 TokenKind::OrOr if depth == 0 => return true,
-                TokenKind::Semi | TokenKind::LBrace if depth == 0 => return false,
+                TokenKind::Semi | TokenKind::LBrace | TokenKind::Comma if depth == 0 => return false,
+                TokenKind::Ident
+                    if depth == 0
+                        && ahead > 0
+                        && self.peek_at(ahead + 1).kind == TokenKind::Colon
+                        && matches!(self.text(tok), "requires" | "assume" | "ensures") =>
+                {
+                    return false;
+                }
                 TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
                 TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace if depth > 0 => {
                     depth -= 1;
@@ -57,7 +66,7 @@ impl Parser<'_> {
         }
         let complete = matches!(
             self.peek().kind,
-            TokenKind::Semi | TokenKind::AndAnd | TokenKind::RBrace | TokenKind::LBrace
+            TokenKind::Semi | TokenKind::AndAnd | TokenKind::Comma | TokenKind::RBrace | TokenKind::LBrace
         );
         if complete && may_be_condition(&expr) {
             flatten(expr, kind, constraints);
@@ -168,6 +177,7 @@ fn may_be_condition(expr: &Expr) -> bool {
             | ExprKind::If(_)
             | ExprKind::Match(_)
             | ExprKind::Block(_)
+            | ExprKind::Derive(_)
     )
 }
 
