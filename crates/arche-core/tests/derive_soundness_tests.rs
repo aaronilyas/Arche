@@ -223,3 +223,23 @@ derive decay_ratio(y0: m, k: Hz, t: s) -> m requires: y0 > 0 m, k > 0 Hz {
     assert_eq!(rep_imp.status, Status::Verified, "{:#?}", rep_imp);
     assert!(rep_imp.derive_steps.iter().all(|s| s.status != StepStatus::Undecided));
 }
+
+#[test]
+fn spec_derive_rejects_definition_only_and_noop_chain_cheats() {
+    let spec = "spec DoubleSpec { derive dbl(x: 1) -> 1 ensures: result == 2 * x; }";
+    let cheats = [
+        "implements DoubleSpec;\nderive dbl(x: 1) -> 1 { step y = 2 * x by: definition; conclude y }",
+        "implements DoubleSpec;\nderive dbl(x: 1) -> 1 { step y = 2 * x by: definition; step = y by: algebra; conclude y }",
+        "implements DoubleSpec;\nderive dbl(x: 1) -> 1 { step y = 2 * x by: definition; step = x * 2 by: algebra; conclude y }",
+        "implements DoubleSpec;\nfn dbl(x: 1) -> 1 { derive { step y = 2 * x by: definition; conclude y } }",
+        "implements DoubleSpec;\nderive dbl(x: 1) -> 1 { step y = 2 * x by: definition; step y == y by: algebra; conclude y }",
+    ];
+    for cheat in cheats {
+        let rep = verify_against_spec(spec, cheat, &[]);
+        assert_eq!(rep.status, Status::Rejected, "cheat unexpectedly passed:\n{cheat}");
+        assert!(rep.diagnostics.iter().any(|d| d.error.code() == "E0017"), "{:#?}", rep.diagnostics);
+    }
+    let legit = "implements DoubleSpec;\nderive dbl(x: 1) -> 1 { step y = x + x by: definition; step = 2 * x by: algebra; conclude y }";
+    let rep_ok = verify_against_spec(spec, legit, &[]);
+    assert_eq!(rep_ok.status, Status::Verified, "{:#?}", rep_ok.diagnostics);
+}

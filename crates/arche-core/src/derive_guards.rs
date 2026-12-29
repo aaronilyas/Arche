@@ -2,9 +2,11 @@
 //! Inputs: `&Expr`, `&Block`, `&Scope`, `&TypeTable`; outputs: `Vec<DomainGuard>`, `bool`, and scoped embedded `DeriveBody` visits.
 
 use crate::ast::{
-    AssignTarget, BinaryOp, Block, CmpOp, DeriveBody, Expr, ExprKind, ForSource, Ident, LetTarget,
-    StmtKind,
+    AssignTarget, BinaryOp, Block, CmpOp, DeriveBody, DeriveStepKind, Expr, ExprKind, FnDecl,
+    ForSource, Ident, Justification, LetTarget, StmtKind,
 };
+use crate::ast_norm::norm_expr;
+use std::collections::BTreeMap;
 use crate::infer::static_rational_exp;
 use crate::scope::{Scope, Symbol};
 use crate::signature::Context;
@@ -106,27 +108,72 @@ fn push_pow_guard(source: &str, base: &Expr, exponent: &Expr, out: &mut Vec<Doma
 
 /// Returns true iff `block` returns a `derive { ... }` expression on all exit paths (not a dead `let _ = derive { ... };`).
 pub(crate) fn block_returns_derive(block: &Block) -> bool {
-    !has_non_derive_return(block) && block.tail.as_deref().is_some_and(expr_is_derive)
+    block_derives_match(block, &|_| true)
 }
 
-fn expr_is_derive(expr: &Expr) -> bool {
+/// Returns true iff `cand`'s returned `derive` block(s) each contain at least one non-trivial deductive step.
+pub(crate) fn fn_derives_are_nontrivial(source: &str, cand: &FnDecl) -> bool {
+    cand.derive.as_ref().map_or_else(
+        || block_derives_match(&cand.body, &|db| derive_has_nontrivial_step(source, db)),
+        |db| derive_has_nontrivial_step(source, db),
+    )
+}
+
+fn block_derives_match(block: &Block, pred: &impl Fn(&DeriveBody) -> bool) -> bool {
+    !has_non_matching_return(block, pred) && block.tail.as_deref().is_some_and(|e| expr_derives_match(e, pred))
+}
+
+fn expr_derives_match(expr: &Expr, pred: &impl Fn(&DeriveBody) -> bool) -> bool {
     match &expr.kind {
-        ExprKind::Derive(_) => true,
-        ExprKind::Block(b) => block_returns_derive(b),
-        ExprKind::If(br) => block_returns_derive(&br.then) && br.otherwise.as_ref().is_some_and(block_returns_derive),
-        ExprKind::Match(m) => !m.arms.is_empty() && m.arms.iter().all(|a| expr_is_derive(&a.body)),
+        ExprKind::Derive(db) => pred(db),
+        ExprKind::Block(b) => block_derives_match(b, pred),
+        ExprKind::If(br) => block_derives_match(&br.then, pred) && br.otherwise.as_ref().is_some_and(|b| block_derives_match(b, pred)),
+        ExprKind::Match(m) => !m.arms.is_empty() && m.arms.iter().all(|a| expr_derives_match(&a.body, pred)),
         _ => false,
     }
 }
 
-fn has_non_derive_return(block: &Block) -> bool {
+fn has_non_matching_return(block: &Block, pred: &impl Fn(&DeriveBody) -> bool) -> bool {
     block.statements.iter().any(|stmt| match &stmt.kind {
-        StmtKind::Return(v) => !expr_is_derive(v),
-        StmtKind::If(br) => br.blocks().any(has_non_derive_return),
-        StmtKind::While { body, .. } | StmtKind::For { body, .. } => has_non_derive_return(body),
-        StmtKind::Match { arms, .. } => arms.iter().any(|a| matches!(&a.body.kind, ExprKind::Block(b) if has_non_derive_return(b))),
+        StmtKind::Return(v) => !expr_derives_match(v, pred),
+        StmtKind::If(br) => br.blocks().any(|b| has_non_matching_return(b, pred)),
+        StmtKind::While { body, .. } | StmtKind::For { body, .. } => has_non_matching_return(body, pred),
+        StmtKind::Match { arms, .. } => arms.iter().any(|a| matches!(&a.body.kind, ExprKind::Block(b) if has_non_matching_return(b, pred))),
         _ => false,
     })
+}
+
+fn derive_has_nontrivial_step(source: &str, body: &DeriveBody) -> bool {
+    let (mut prev_norm, mut prev_bound) = (None::<String>, None::<String>);
+    let mut bound_norms: BTreeMap<String, String> = BTreeMap::new();
+    for step in &body.steps {
+        let is_def = matches!(step.justification, Justification::Definition);
+        match &step.kind {
+            DeriveStepKind::Bind { name, expr, .. } => {
+                let n = norm_expr(source, expr);
+                let is_noop = matches!(&expr.kind, ExprKind::Symbol(s) if s == &name.name)
+                    || bound_norms.get(&name.name).is_some_and(|prev| prev == &n);
+                if !is_def && !is_noop { return true; }
+                bound_norms.insert(name.name.clone(), n.clone());
+                prev_norm = Some(n);
+                prev_bound = Some(name.name.clone());
+            }
+            DeriveStepKind::Chain { expr } => {
+                let n = norm_expr(source, expr);
+                let same_prev = prev_norm.as_deref() == Some(n.as_str());
+                let same_sym = matches!(&expr.kind, ExprKind::Symbol(s) if prev_bound.as_deref() == Some(s.as_str()));
+                if !is_def && !same_prev && !same_sym { return true; }
+                prev_norm = Some(n);
+                prev_bound = None;
+            }
+            DeriveStepKind::Assert { lhs, op, rhs } => {
+                let trivial_eq = *op == CmpOp::Eq && norm_expr(source, lhs) == norm_expr(source, rhs);
+                if !is_def && !trivial_eq { return true; }
+                if *op == CmpOp::Eq { prev_norm = Some(norm_expr(source, rhs)); prev_bound = None; }
+            }
+        }
+    }
+    false
 }
 
 /// Walks `block` in lexical order, propagating enclosing `let` bindings into every embedded `ExprKind::Derive`.

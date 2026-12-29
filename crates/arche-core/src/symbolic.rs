@@ -27,6 +27,7 @@ pub struct Reducer<'a> {
     pub local_types: Option<&'a TypeTable>,
     pub scope: &'a Scope,
     pub opaque: BTreeMap<String, Option<Dimension>>,
+    pub preserve_constants: bool,
 }
 
 #[derive(Clone)]
@@ -37,13 +38,12 @@ pub struct Term {
 
 impl<'a> Reducer<'a> {
     pub const fn new(context: Context<'a>, scope: &'a Scope) -> Self {
-        Self { context, local_types: None, scope, opaque: BTreeMap::new() }
+        Self { context, local_types: None, scope, opaque: BTreeMap::new(), preserve_constants: false }
     }
 
-    pub const fn with_types(mut self, types: &'a TypeTable) -> Self {
-        self.local_types = Some(types);
-        self
-    }
+    pub const fn with_types(mut self, types: &'a TypeTable) -> Self { self.local_types = Some(types); self }
+
+    pub const fn preserve_constants(mut self) -> Self { self.preserve_constants = true; self }
 
     /// Evaluates `expr` symbolically while preserving `Int`, `Rat`, `Bool`, and `Complex` values.
     pub fn reduce_value(&mut self, expr: &'a Expr, geometry: Geometry) -> Outcome<Value<Expr>> {
@@ -168,8 +168,10 @@ impl Algebra for Symbolic<'_, '_> {
 
     fn free(&mut self, expr: &Expr, name: &str) -> Outcome<Value<Term>> {
         let Some(found) = self.0.scope.symbols.get(name) else {
-            if let Some(constant) = constants::lookup(name) {
-                return Ok(Value::Tensor(Tensor::scalar(leaf(number(constant.value, expr.span)))));
+            if !self.0.preserve_constants {
+                if let Some(constant) = constants::lookup(name) {
+                    return Ok(Value::Tensor(Tensor::scalar(leaf(number(constant.value, expr.span)))));
+                }
             }
             let items = vec![leaf(symbol(name.to_owned(), expr.span))];
             return Ok(Value::Tensor(Tensor { shape: Shape::Scalar, items }));

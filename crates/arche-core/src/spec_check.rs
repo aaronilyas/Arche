@@ -6,7 +6,7 @@ use crate::ast_norm::{item_span, norm_constraint, spec_err};
 use crate::checker::{check_with_specs, CheckOutcome};
 use crate::declarations::{Field, Traits};
 use crate::derive_check::check_fn_derives;
-use crate::derive_guards::block_returns_derive;
+use crate::derive_guards::{block_returns_derive, fn_derives_are_nontrivial};
 use crate::diagnostic::Diagnostic;
 use crate::fn_contracts::{all_symbols_in_scope, check_extra_fn_preconditions};
 use crate::resolver::resolve_pair;
@@ -158,9 +158,14 @@ fn check_spec_fn(
         outcome.diagnostics.push(spec_err(&spec.name.name, &req.name.name, msg, fallback).with_related(req.span));
         return;
     };
-    if req.is_derive && cand.derive.is_none() && !block_returns_derive(&cand.body) {
-        let msg = format!("spec `{}` requires `{}` to be a `derive` declaration or return a `derive` block", spec.name.name, req.name.name);
-        outcome.diagnostics.push(spec_err(&spec.name.name, &req.name.name, msg, cand.name.span).with_related(req.span));
+    if req.is_derive {
+        if cand.derive.is_none() && !block_returns_derive(&cand.body) {
+            let msg = format!("spec `{}` requires `{}` to be a `derive` declaration or return a `derive` block", spec.name.name, req.name.name);
+            outcome.diagnostics.push(spec_err(&spec.name.name, &req.name.name, msg, cand.name.span).with_related(req.span));
+        } else if !fn_derives_are_nontrivial(context.source, cand) {
+            let msg = format!("derivation `{}` must include at least one non-trivial deductive step (not only `by: definition` or no-op rewrites)", req.name.name);
+            outcome.diagnostics.push(spec_err(&spec.name.name, &req.name.name, msg, cand.name.span).with_related(req.span));
+        }
     }
     let (sname, fname) = (&spec.name.name, &req.name.name);
     let resolve = |ty| ValueType::resolve(context.source, ty, context.types, &mut Vec::new());

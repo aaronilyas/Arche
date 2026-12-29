@@ -56,12 +56,13 @@ pub fn check_fn_ensures(
         }
     }
 
-    let body_expr = reduce_fn_body(context, decl, &scope, expr_types);
+    let body_expr = reduce_fn_body(context, decl, &scope, expr_types, true);
+    let body_rel = reduce_fn_body(context, decl, &scope, expr_types, false);
     let body_span = decl.body.tail.as_ref().map_or(decl.body.span, |t| t.span);
 
     let (mut assump_texts, mut assump_rels) = (Vec::new(), Vec::new());
     let mut body_defined = false;
-    if let Some(ref be) = body_expr {
+    if let Some(ref be) = body_rel {
         if let Ok(rel) = Relation::define(context.source, "result", be) {
             assump_texts.push(format!("result = {}", be.span.slice(context.source)));
             assump_rels.push(rel);
@@ -82,7 +83,7 @@ pub fn check_fn_ensures(
         if !ok[i] { continue; }
         let c = &ensures[i];
         if let Some(ref be) = body_expr {
-            let mut red = Reducer::new(context, &scope);
+            let mut red = Reducer::new(context, &scope).preserve_constants();
             let (rl, rr) = reduce_constraint(&mut red, c).unwrap_or_else(|_| (c.lhs.clone(), c.rhs.clone()));
             let (lhs_sub, rhs_sub) = (subst_result(&rl, be), subst_result(&rr, be));
             let sub_c = Constraint { lhs: lhs_sub.clone(), op: c.op, rhs: rhs_sub.clone(), kind: c.kind, span: c.span };
@@ -209,8 +210,10 @@ fn reduce_fn_body<'a>(
     decl: &'a FnDecl,
     scope: &'a Scope,
     expr_types: &'a TypeTable,
+    keep_consts: bool,
 ) -> Option<Expr> {
     let mut reducer = Reducer::new(context, scope).with_types(expr_types);
+    if keep_consts { reducer = reducer.preserve_constants(); }
     let geom = Geometry::of_function(decl, context.functions);
     let tensor = reducer.reduce_block(&decl.body, geom).ok()?;
     (tensor.items.len() == 1).then(|| tensor.items.into_iter().next()).flatten()
