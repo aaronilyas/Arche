@@ -53,8 +53,11 @@ impl Parser<'_> {
                 _ if self.at_word("enum") => self.enum_decl().map(Item::Enum),
                 _ if self.at_word("molecule") => self.molecule_decl().map(Item::Molecule),
                 _ if self.at_word("network") => self.network_decl().map(Item::Network),
+                _ if self.at_word("spec") => self.spec_decl().map(Item::Spec),
+                _ if self.at_word("implements") => self.implements_decl().map(Item::Implements),
                 _ => self.unexpected(
-                    "`import`, `trait`, `field`, `system`, `diagram`, `molecule`, `network`, `struct`, `enum` or `fn`",
+                    "`import`, `trait`, `field`, `system`, `diagram`, `molecule`, `network`, \
+                     `spec`, `implements`, `struct`, `enum` or `fn`",
                 ),
             };
             match item {
@@ -157,7 +160,7 @@ impl Parser<'_> {
         Ok((name, self.ident("a field name")?))
     }
 
-    fn diagram_decl(&mut self) -> Parsed<DiagramDecl> {
+    pub(crate) fn diagram_decl(&mut self) -> Parsed<DiagramDecl> {
         let start = self.bump().span;
         let name = self.diagram_ident("a diagram name");
         let mut nodes = Vec::new();

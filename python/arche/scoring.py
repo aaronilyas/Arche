@@ -27,6 +27,7 @@ __all__ = [
 ]
 
 CATEGORIES: tuple[str, ...] = (
+    "spec_contract",
     "syntax",
     "units",
     "regime",
@@ -37,6 +38,7 @@ CATEGORIES: tuple[str, ...] = (
 )
 
 DEFAULT_WEIGHTS: dict[str, float] = {
+    "spec_contract": 1.0,
     "syntax": 1.0,
     "units": 0.85,
     "diagram": 0.80,
@@ -46,7 +48,7 @@ DEFAULT_WEIGHTS: dict[str, float] = {
     "conservation": 0.40,
 }
 
-# Mapping of Arche compiler error codes E0001-E0016 to tiered scoring categories.
+# Mapping of Arche compiler error codes E0001-E0017 to tiered scoring categories.
 _CATEGORY_BY_CODE_OR_KIND: dict[str, str] = {
     "E0001": "syntax", "SyntaxError": "syntax",
     "E0002": "units", "UnitMismatch": "units",
@@ -64,9 +66,11 @@ _CATEGORY_BY_CODE_OR_KIND: dict[str, str] = {
     "E0014": "units", "RuntimeFailed": "units",
     "E0015": "conservation", "StoichiometryViolated": "conservation",
     "E0016": "regime", "DetailedBalanceViolated": "regime",
+    "E0017": "spec_contract", "SpecContractViolated": "spec_contract",
 }
 
 _METRICS_CATEGORY_MAP: tuple[tuple[str, str], ...] = (
+    ("spec_contract", "spec_contract"),
     ("syntax", "syntax"),
     ("dimension", "units"),
     ("name", "units"),
@@ -158,13 +162,16 @@ def _certificate_severity(certificate: Certificate | None, *, pending: float, sc
 
 
 def _tiered_reward(breakdown: Mapping[str, float]) -> float:
-    """Strictly tiered RL reward in `[-1.0, 1.0]`: syntax -> units -> regimes -> oracle -> conservation."""
+    """Strictly tiered RL reward in `[-1.0, 1.0]`: spec_contract -> syntax -> units -> regimes -> oracle -> conservation."""
+    spec_contract = breakdown["spec_contract"]
     syntax = breakdown["syntax"]
     units_diagram = breakdown["units"] + breakdown["diagram"]
     regimes = breakdown["regime"] + breakdown["idealization"]
     oracle = breakdown["oracle"]
     conservation = breakdown["conservation"]
 
+    if spec_contract > 0.0:
+        return -0.8 - 0.2 * _saturate(spec_contract + 0.1 * (syntax + units_diagram + regimes + oracle + conservation))
     if syntax > 0.0:
         return -0.6 - 0.4 * _saturate(syntax + 0.1 * (units_diagram + regimes + oracle + conservation))
     if units_diagram > 0.0:
@@ -223,7 +230,12 @@ def score_verification(
             weighted = resolved_weights["oracle"] * severity
             breakdown["oracle"] += weighted
             kind = "OraclePending" if cert is None else "OracleFailed"
-            add_span(obligation.get("regime_span") or obligation.get("span"), weighted, "E0006", kind, "oracle", severity)
+            ob_span = (
+                obligation.get("span")
+                if obligation.get("kind") in ("Ensures", "Invariant")
+                else obligation.get("regime_span")
+            ) or obligation.get("span")
+            add_span(ob_span, weighted, "E0006", kind, "oracle", severity)
     for extra in certificates[len(obligations) :]:
         severity = _certificate_severity(extra, pending=0.0)
         if severity > 0.0:

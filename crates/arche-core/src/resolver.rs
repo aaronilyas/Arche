@@ -48,6 +48,75 @@ struct Resolver<'a> {
     active: Vec<(PathBuf, String)>,
 }
 
+/// Two independently parsed programs (`candidate` at byte `0..main_len`, `spec` after) plus their imports.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedPair {
+    pub source: String,
+    pub candidate: Program,
+    pub spec: Program,
+    pub candidate_diagnostics: Vec<Diagnostic>,
+    pub spec_diagnostics: Vec<Diagnostic>,
+    pub map: SourceMap,
+}
+
+/// Parses `candidate_src` and `spec_src` completely separately so candidate syntax errors cannot
+/// corrupt the spec, while keeping `candidate_src` at byte `0..candidate_src.len()` for exact spans.
+pub fn resolve_pair(candidate_src: &str, spec_src: &str, search_paths: &[PathBuf]) -> ResolvedPair {
+    let cand_parsed = parse_from(candidate_src, 0);
+    let cand_imports = imports(&cand_parsed.program);
+    let fallback_span = cand_parsed
+        .program
+        .items
+        .iter()
+        .find_map(|i| match i { Item::Implements(imp) => Some(imp.span), _ => None })
+        .unwrap_or(Span { start: Position::START, end: Position::START });
+
+    let mut combined = String::with_capacity(candidate_src.len() + spec_src.len() + 1);
+    combined.push_str(candidate_src);
+    combined.push('\n');
+    let spec_base = combined.len();
+    combined.push_str(spec_src);
+
+    let spec_parsed = parse_from(&combined, spec_base);
+    let spec_imports = imports(&spec_parsed.program);
+    let mut resolver = Resolver {
+        search_paths,
+        resolved: Resolved {
+            source: combined,
+            program: Program { items: Vec::new() },
+            diagnostics: Vec::new(),
+            map: SourceMap {
+                main: candidate_src.len(),
+                modules: vec![Module { name: "<spec>".to_owned(), base: spec_base, import: fallback_span }],
+            },
+        },
+        loaded: BTreeSet::new(),
+        active: Vec::new(),
+    };
+    for imp in &spec_imports { resolver.load(imp, fallback_span); }
+    let mut spec_diagnostics = spec_parsed.diagnostics;
+    spec_diagnostics.extend(std::mem::take(&mut resolver.resolved.diagnostics));
+    spec_diagnostics.sort_by_key(|d| d.span.start.offset);
+    let mut spec_program = spec_parsed.program;
+    spec_program.items.extend(std::mem::take(&mut resolver.resolved.program.items));
+
+    for imp in &cand_imports { resolver.load(imp, imp.span); }
+    let mut candidate_diagnostics = cand_parsed.diagnostics;
+    candidate_diagnostics.extend(std::mem::take(&mut resolver.resolved.diagnostics));
+    candidate_diagnostics.sort_by_key(|d| d.span.start.offset);
+    let mut candidate_program = cand_parsed.program;
+    candidate_program.items.extend(std::mem::take(&mut resolver.resolved.program.items));
+
+    ResolvedPair {
+        source: resolver.resolved.source,
+        candidate: candidate_program,
+        spec: spec_program,
+        candidate_diagnostics,
+        spec_diagnostics,
+        map: resolver.resolved.map,
+    }
+}
+
 /// Parses `source` and loads its imports; every module is loaded once, however often it is imported.
 /// `file` is where `source` comes from, if known, so that modules importing it are found to be circular.
 pub fn resolve(source: &str, file: Option<&Path>, search_paths: &[PathBuf]) -> Resolved {
@@ -156,6 +225,11 @@ impl SourceMap {
     /// Byte length of the main source file before any appended imported modules.
     pub const fn main_len(&self) -> usize {
         self.main
+    }
+
+    /// Returns whether `span` resides inside the main source file (not an imported module or locked spec).
+    pub const fn is_in_main(&self, span: Span) -> bool {
+        span.start.offset <= self.main
     }
 
     /// Replaces a location in a module by the import in the main file that led to it.

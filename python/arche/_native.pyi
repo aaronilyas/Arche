@@ -50,6 +50,7 @@ class ErrorMetricsDict(TypedDict):
     name: CategoryMetricDict
     expression: CategoryMetricDict
     stoichiometry: CategoryMetricDict
+    spec_contract: CategoryMetricDict
 
 class QuantityDict(TypedDict):
     value: float
@@ -60,7 +61,9 @@ class RelationDict(TypedDict):
     op: Literal["Lt", "Le", "Gt", "Ge", "Eq", "Ne"]
     rhs: list[str | dict[str, Any]]
 
-ConstraintKind = Literal["Regime", "Precondition", "Assumption", "DetailedBalance", "StoichiometryUnknown"]
+ConstraintKind = Literal[
+    "Regime", "Precondition", "Assumption", "Ensures", "Invariant", "DetailedBalance", "StoichiometryUnknown"
+]
 
 class OracleObligationDict(TypedDict):
     system: str
@@ -124,6 +127,21 @@ class ReactionNetworkIRDict(TypedDict):
     internal_cycle_basis: list[list[int]] | None
     span: SpanDict
 
+class SpecDomainIRDict(TypedDict):
+    name: str
+    lower_si: float
+    upper_si: float
+    dimension: Dimension
+    lower_text: str
+    upper_text: str
+    span: SpanDict
+
+class SpecPropertyIRDict(TypedDict):
+    spec: str
+    domains: list[SpecDomainIRDict]
+    assertion: NotRequired[str]
+    span: SpanDict
+
 class VerificationReportDict(TypedDict):
     status: Literal["Verified", "Conditional", "Rejected"]
     diagnostics: list[DiagnosticDict]
@@ -133,6 +151,7 @@ class VerificationReportDict(TypedDict):
     diagram_wires: list[DiagramWireDict]
     system_equations: list[SystemEquationsDict]
     reaction_networks: list[ReactionNetworkIRDict]
+    spec_properties: list[SpecPropertyIRDict]
 
 class ComplexValueDict(TypedDict):
     re: float
@@ -168,6 +187,16 @@ SearchPaths = Sequence[str | os.PathLike[str]] | None
 def version() -> str: ...
 def verify(source: str, search_paths: SearchPaths = None) -> VerificationReportDict: ...
 def verify_batch(sources: list[str], search_paths: SearchPaths = None) -> list[VerificationReportDict]: ...
+def verify_against_spec(
+    spec_src: str, candidate_src: str, search_paths: SearchPaths = None
+) -> VerificationReportDict: ...
+def verify_against_spec_batch(
+    spec_src: str, candidates: list[str], search_paths: SearchPaths = None
+) -> list[VerificationReportDict]: ...
+def extract_contract_ir(source: str, target_system: str | None = None) -> dict[str, Any]: ...
+def check_contract(
+    contract: Mapping[str, Any], candidate_src: str, strict_names: bool = False
+) -> list[DiagnosticDict]: ...
 def run(
     source: str,
     entry: str,

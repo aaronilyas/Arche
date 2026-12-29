@@ -78,6 +78,24 @@ impl<'a> Reducer<'a> {
         })
     }
 
+    /// Reduces a function `Block` symbolically to its scalar component expressions.
+    pub fn reduce_block(&mut self, block: &'a crate::ast::Block, geometry: Geometry) -> Outcome<Tensor<Expr>> {
+        let (ctx, lt) = (self.context, self.local_types);
+        let mut interp = Interpreter::new(ctx, Symbolic(self), geometry);
+        if let Some(t) = lt { interp = interp.with_local_types(t); }
+        let val = match interp.block(block)? {
+            crate::interp_block::Flow::End(Some(v)) | crate::interp_block::Flow::Return(v) => v,
+            _ => return Err(Halt::Irreducible),
+        };
+        match val {
+            Value::Tensor(t) => Ok(Tensor { shape: t.shape, items: t.items.into_iter().map(|t| t.expr).collect() }),
+            Value::Bool(v) => Ok(Tensor::scalar(number(f64::from(u8::from(v)), block.span))),
+            Value::Int(n) => Ok(Tensor::scalar(number(n as f64, block.span))),
+            Value::Rat(r) => Ok(Tensor::scalar(number(r.to_f64(), block.span))),
+            _ => Err(Halt::Irreducible),
+        }
+    }
+
     /// Reduces `expr` to its components in order, preserving its tensor shape; a `bool` is 0 or 1.
     pub fn reduce(&mut self, expr: &'a Expr, geometry: Geometry) -> Outcome<Tensor<Expr>> {
         Ok(match self.reduce_value(expr, geometry)? {
@@ -145,13 +163,8 @@ impl Algebra for Symbolic<'_, '_> {
     type Scalar = Term;
     const MAX_STEPS: usize = 20_000;
 
-    fn literal(&mut self, expr: &Expr, _: f64, _: Option<&UnitExpr>) -> Outcome<Term> {
-        Ok(leaf(expr.clone()))
-    }
-
-    fn number(&mut self, value: f64, span: Span) -> Term {
-        leaf(number(value, span))
-    }
+    fn literal(&mut self, expr: &Expr, _: f64, _: Option<&UnitExpr>) -> Outcome<Term> { Ok(leaf(expr.clone())) }
+    fn number(&mut self, value: f64, span: Span) -> Term { leaf(number(value, span)) }
 
     fn free(&mut self, expr: &Expr, name: &str) -> Outcome<Value<Term>> {
         let Some(found) = self.0.scope.symbols.get(name) else {
@@ -194,29 +207,16 @@ impl Algebra for Symbolic<'_, '_> {
     fn negate(&mut self, expr: &Expr, operand: Term) -> Outcome<Term> {
         self.term(ExprKind::Neg(Box::new(operand.expr)), expr.span, operand.size + 1)
     }
-
     fn binary(&mut self, expr: &Expr, op: BinaryOp, lhs: Term, rhs: Term) -> Outcome<Term> {
-        let size = lhs.size + rhs.size + 1;
         let kind = ExprKind::Binary { op, lhs: Box::new(lhs.expr), rhs: Box::new(rhs.expr) };
-        self.term(kind, expr.span, size)
+        self.term(kind, expr.span, lhs.size + rhs.size + 1)
     }
-
     fn power(&mut self, expr: &Expr, base: Term, exp: Term, int_exp: Option<i8>) -> Outcome<Term> {
-        let (exp_expr, exp_size) = match int_exp {
-            Some(n) => (int_literal(n, expr.span), 1),
-            None => (exp.expr, exp.size),
-        };
-        let kind = ExprKind::Pow { base: Box::new(base.expr), exponent: Box::new(exp_expr) };
-        self.term(kind, expr.span, base.size + exp_size + 1)
+        let (exp_expr, exp_size) = match int_exp { Some(n) => (int_literal(n, expr.span), 1), None => (exp.expr, exp.size) };
+        self.term(ExprKind::Pow { base: Box::new(base.expr), exponent: Box::new(exp_expr) }, expr.span, base.size + exp_size + 1)
     }
-
-    fn apply(&mut self, expr: &Expr, name: &str, _: Function, arg: Term) -> Outcome<Term> {
-        self.call_args(expr, name, vec![arg])
-    }
-
-    fn apply2(&mut self, expr: &Expr, name: &str, _: Function, lhs: Term, rhs: Term) -> Outcome<Term> {
-        self.call_args(expr, name, vec![lhs, rhs])
-    }
+    fn apply(&mut self, expr: &Expr, name: &str, _: Function, arg: Term) -> Outcome<Term> { self.call_args(expr, name, vec![arg]) }
+    fn apply2(&mut self, expr: &Expr, name: &str, _: Function, lhs: Term, rhs: Term) -> Outcome<Term> { self.call_args(expr, name, vec![lhs, rhs]) }
 
     fn differentiate(&mut self, expr: &Expr, name: &str, op: Operator, geometry: Geometry, arg: Tensor<Term>) -> Outcome<Tensor<Term>> {
         let known = match op {

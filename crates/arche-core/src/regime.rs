@@ -239,6 +239,8 @@ pub fn violation_error(
     match constraint.kind {
         ConstraintKind::Regime
         | ConstraintKind::Precondition
+        | ConstraintKind::Ensures
+        | ConstraintKind::Invariant
         | ConstraintKind::DetailedBalance
         | ConstraintKind::StoichiometryUnknown => ArcheError::RegimeViolated {
             regime: text,

@@ -1,5 +1,5 @@
-"""Stateful discrete `.arc` code-repair RL environment backed by Arche static verification and oracles.
-Inputs: `Scenario`s and candidate `.arc` source `str`s; outputs: `CodeObservation`, `CodeStepResult`."""
+"""Stateful discrete `.arc` code-repair RL environment backed by Arche static verification, locked specs, and oracles.
+Inputs: `Scenario`s, optional locked `spec_source`, and candidate `.arc` source `str`s; outputs: `CodeObservation`, `CodeStepResult`."""
 
 from __future__ import annotations
 
@@ -7,13 +7,21 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from arche._native import verify, verify_batch
-from arche.certification import Certification, SearchPaths, certify, certify_batch
+from arche._native import verify, verify_against_spec, verify_against_spec_batch, verify_batch
+from arche.certification import (
+    Certification,
+    SearchPaths,
+    certify,
+    certify_against_spec,
+    certify_against_spec_batch,
+    certify_batch,
+)
 from arche.env.code_contract import (
     TaskContract,
     apply_contract_penalty,
-    check_task_contract,
+    check_task_contract_diagnostics,
     extract_task_contract,
+    format_contract_violations,
 )
 from arche.env.curriculum import CurriculumGenerator, Scenario
 from arche.scoring import ErrorSignal, score_verification
@@ -44,8 +52,19 @@ class CodeStepResult:
     info: dict[str, Any]
 
 
+def _merge_contract_diagnostics(
+    report: dict[str, Any], contract_diags: Sequence[dict[str, Any]]
+) -> dict[str, Any]:
+    if not contract_diags:
+        return report
+    merged = dict(report)
+    merged["status"] = "Rejected"
+    merged["diagnostics"] = [*report.get("diagnostics", ()), *contract_diags]
+    return merged
+
+
 class CodeRepairEnv:
-    """Discrete `.arc` code/model-editing environment with single-step and batched verification rollouts."""
+    """Discrete `.arc` code/model-editing environment with single-step, batched, and locked-spec rollouts."""
 
     def __init__(
         self,
@@ -69,6 +88,7 @@ class CodeRepairEnv:
         self._scenario_name: str | None = None
         self._current_obs: CodeObservation | None = None
         self._contract: TaskContract | None = None
+        self._spec_source: str | None = None
 
     @property
     def observation(self) -> CodeObservation | None:
@@ -77,8 +97,13 @@ class CodeRepairEnv:
 
     @property
     def contract(self) -> TaskContract | None:
-        """Structural `TaskContract` recorded at `reset()`, or `None` before `reset()`."""
+        """Structural or locked-spec `TaskContract` recorded at `reset()`, or `None` before `reset()`."""
         return self._contract
+
+    @property
+    def spec_source(self) -> str | None:
+        """Locked `.arc` specification recorded at `reset()`, or `None` for single-file repair."""
+        return self._spec_source
 
     def reset(
         self,
@@ -86,24 +111,26 @@ class CodeRepairEnv:
         *,
         certify_oracles: bool = False,
         search_paths: SearchPaths = None,
+        spec_source: str | None = None,
+        strict_names: bool = False,
     ) -> CodeObservation:
-        """Starts a new repair episode from a `Scenario`, raw `.arc` source, or sampled curriculum case."""
-        if scenario is None:
+        """Starts a new repair episode from a `Scenario`, raw `.arc` source, curriculum case, or locked `spec_source`."""
+        if scenario is None and spec_source is None:
             if self._curriculum is None:
                 self._curriculum = CurriculumGenerator(seed=0)
             scenario = self._curriculum.sample_train(1)[0]
 
         if isinstance(scenario, Scenario):
-            source = scenario.source
-            self._scenario_name = scenario.name
-            target_system = scenario.system
+            source, self._scenario_name, target_system = scenario.source, scenario.name, scenario.system
         else:
-            source = str(scenario)
-            self._scenario_name = None
-            target_system = None
+            source = "" if scenario is None else str(scenario)
+            self._scenario_name, target_system = None, None
 
         self._step_index = 0
-        self._contract = extract_task_contract(source, target_system=target_system)
+        self._spec_source = spec_source
+        self._contract = extract_task_contract(
+            source, target_system=target_system, spec_source=spec_source, strict_names=strict_names
+        )
         paths = self.search_paths if search_paths is None else search_paths
         obs, _, _ = self._evaluate(
             source, step_index=0, certify_oracles=certify_oracles, search_paths=paths, enforce_contract=False
@@ -149,32 +176,28 @@ class CodeRepairEnv:
         paths = self.search_paths if search_paths is None else search_paths
 
         if certify_oracles:
-            certs = certify_batch(
-                source_list, timeout=self.oracle_timeout, max_workers=max_workers, search_paths=paths
+            certs = (
+                certify_against_spec_batch(
+                    self._spec_source, source_list, timeout=self.oracle_timeout, max_workers=max_workers, search_paths=paths
+                )
+                if self._spec_source is not None
+                else certify_batch(source_list, timeout=self.oracle_timeout, max_workers=max_workers, search_paths=paths)
             )
-            return [
-                self._result_from_certification(src, cert, next_step, prev_reward)
-                for src, cert in zip(source_list, certs)
-            ]
+            pairs = [(src, cert.report, cert) for src, cert in zip(source_list, certs)]
+        else:
+            reports = (
+                verify_against_spec_batch(self._spec_source, source_list, search_paths=paths)
+                if self._spec_source is not None
+                else verify_batch(source_list, search_paths=paths)
+            )
+            pairs = [(src, report, None) for src, report in zip(source_list, reports)]
 
-        reports = verify_batch(source_list, search_paths=paths)
         results: list[CodeStepResult] = []
-        for src, report in zip(source_list, reports):
-            violations = check_task_contract(self._contract, src)
-            signal = apply_contract_penalty(
-                score_verification(report, threshold=self.threshold, weights=self.weights),
-                violations,
-                threshold=self.threshold,
+        for src, report, cert in pairs:
+            obs, certified, violations = self._build_observation(
+                src, report, next_step, cert=cert, enforce_contract=True
             )
-            obs = CodeObservation(
-                source=src,
-                step_index=next_step,
-                scenario_name=self._scenario_name,
-                report=report,
-                error_signal=signal,
-                diagnostics=tuple(report.get("diagnostics", ())),
-            )
-            results.append(self._pack_result(obs, certified=None, prev_reward=prev_reward, violations=violations))
+            results.append(self._pack_result(obs, certified=certified, prev_reward=prev_reward, violations=violations))
         return results
 
     def _evaluate(
@@ -186,67 +209,63 @@ class CodeRepairEnv:
         search_paths: SearchPaths = None,
         enforce_contract: bool = True,
     ) -> tuple[CodeObservation, bool | None, tuple[str, ...]]:
-        violations = check_task_contract(self._contract, source) if enforce_contract else ()
         if certify_oracles:
-            cert = certify(source, timeout=self.oracle_timeout, search_paths=search_paths)
+            cert = (
+                certify_against_spec(self._spec_source, source, timeout=self.oracle_timeout, search_paths=search_paths)
+                if self._spec_source is not None
+                else certify(source, timeout=self.oracle_timeout, search_paths=search_paths)
+            )
+            return self._build_observation(source, cert.report, step_index, cert=cert, enforce_contract=enforce_contract)
+        report = (
+            verify_against_spec(self._spec_source, source, search_paths=search_paths)
+            if self._spec_source is not None
+            else verify(source, search_paths=search_paths)
+        )
+        return self._build_observation(source, report, step_index, cert=None, enforce_contract=enforce_contract)
+
+    def _build_observation(
+        self,
+        source: str,
+        report: dict[str, Any],
+        step_index: int,
+        *,
+        cert: Certification | None,
+        enforce_contract: bool,
+    ) -> tuple[CodeObservation, bool | None, tuple[str, ...]]:
+        if self._spec_source is not None:
+            merged_report = report
+            violations = format_contract_violations(report.get("diagnostics", ()))
+        elif enforce_contract:
+            contract_diags = check_task_contract_diagnostics(self._contract, source)
+            merged_report = _merge_contract_diagnostics(report, contract_diags)
+            violations = format_contract_violations(contract_diags)
+        else:
+            merged_report, violations = report, ()
+
+        if cert is not None:
             raw_signal = score_verification(
-                cert.report,
+                merged_report,
                 cert.certificates,
                 conservation_certificates=cert.conservation_certificates,
                 consistency_certificates=cert.consistency_certificates,
                 threshold=self.threshold,
                 weights=self.weights,
             )
-            signal = apply_contract_penalty(raw_signal, violations, threshold=self.threshold)
-            obs = CodeObservation(
-                source=source,
-                step_index=step_index,
-                scenario_name=self._scenario_name,
-                report=cert.report,
-                error_signal=signal,
-                diagnostics=tuple(cert.report.get("diagnostics", ())),
-            )
-            return obs, cert.passed, violations
+            certified: bool | None = cert.passed and not violations
+        else:
+            raw_signal = score_verification(merged_report, threshold=self.threshold, weights=self.weights)
+            certified = None
 
-        report = verify(source, search_paths=search_paths)
-        raw_signal = score_verification(report, threshold=self.threshold, weights=self.weights)
         signal = apply_contract_penalty(raw_signal, violations, threshold=self.threshold)
         obs = CodeObservation(
             source=source,
             step_index=step_index,
             scenario_name=self._scenario_name,
-            report=report,
+            report=merged_report,
             error_signal=signal,
-            diagnostics=tuple(report.get("diagnostics", ())),
+            diagnostics=tuple(merged_report.get("diagnostics", ())),
         )
-        return obs, None, violations
-
-    def _result_from_certification(
-        self,
-        source: str,
-        cert: Certification,
-        step_index: int,
-        prev_reward: float | None,
-    ) -> CodeStepResult:
-        violations = check_task_contract(self._contract, source)
-        raw_signal = score_verification(
-            cert.report,
-            cert.certificates,
-            conservation_certificates=cert.conservation_certificates,
-            consistency_certificates=cert.consistency_certificates,
-            threshold=self.threshold,
-            weights=self.weights,
-        )
-        signal = apply_contract_penalty(raw_signal, violations, threshold=self.threshold)
-        obs = CodeObservation(
-            source=source,
-            step_index=step_index,
-            scenario_name=self._scenario_name,
-            report=cert.report,
-            error_signal=signal,
-            diagnostics=tuple(cert.report.get("diagnostics", ())),
-        )
-        return self._pack_result(obs, certified=cert.passed, prev_reward=prev_reward, violations=violations)
+        return obs, certified, violations
 
     def _pack_result(
         self,
@@ -273,10 +292,4 @@ class CodeRepairEnv:
             "step_index": obs.step_index,
             "reward_delta": None if prev_reward is None else signal.reward - prev_reward,
         }
-        return CodeStepResult(
-            observation=obs,
-            reward=signal.reward,
-            error_signal=signal,
-            done=done,
-            info=info,
-        )
+        return CodeStepResult(observation=obs, reward=signal.reward, error_signal=signal, done=done, info=info)

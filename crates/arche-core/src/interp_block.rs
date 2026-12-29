@@ -40,18 +40,46 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
             Ok(()) => self.block_expected(&signature.decl.body, signature.returns.as_ref()),
             Err(err) => Err(err),
         };
+        let value = match result {
+            Ok(Flow::End(Some(value)) | Flow::Return(value)) => {
+                let coerced = match &signature.returns {
+                    Some(ret_ty) => self.coerce_value(span, value, ret_ty),
+                    None => Ok(value),
+                };
+                match coerced {
+                    Ok(val) => {
+                        let has_ensures = signature
+                            .decl
+                            .contracts
+                            .iter()
+                            .any(|c| c.kind == crate::ast::ConstraintKind::Ensures);
+                        if has_ensures {
+                            self.push_local("result", val.clone(), signature.returns.clone());
+                            let mut post = Ok(());
+                            for c in &signature.decl.contracts {
+                                if c.kind == crate::ast::ConstraintKind::Ensures {
+                                    if let Err(err) = self.eval_contract_constraint(c, span) {
+                                        post = Err(err);
+                                        break;
+                                    }
+                                }
+                            }
+                            post.map(|()| val)
+                        } else {
+                            Ok(val)
+                        }
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            Ok(_) => Err(self.ill_typed(span)),
+            Err(err) => Err(err),
+        };
         self.locals.truncate(base);
         self.frame = frame;
         self.geometry = geometry;
         self.current_return = prev_ret;
-        let value = match result? {
-            Flow::End(Some(value)) | Flow::Return(value) => value,
-            _ => return Err(self.ill_typed(span)),
-        };
-        match &signature.returns {
-            Some(ret_ty) => self.coerce_value(span, value, ret_ty),
-            None => Ok(value),
-        }
+        value
     }
 
     pub fn block_value(&mut self, expr: &'a Expr, block: &'a Block) -> Outcome<Value<A::Scalar>> {

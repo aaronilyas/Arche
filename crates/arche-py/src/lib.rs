@@ -58,6 +58,73 @@ fn verify(
     JsonLoader::new(py)?.load(report)
 }
 
+/// Parse and statically check one `.arc` candidate against an immutable `.arc` spec.
+#[pyfunction]
+#[pyo3(signature = (spec_src, candidate_src, search_paths=None))]
+fn verify_against_spec(
+    py: Python<'_>,
+    spec_src: String,
+    candidate_src: String,
+    search_paths: Option<Vec<PathBuf>>,
+) -> PyResult<Bound<'_, PyAny>> {
+    let roots = search_roots(py, search_paths)?;
+    let report = py.detach(|| {
+        serde_json::to_string(&arche_core::verify_against_spec(&spec_src, &candidate_src, &roots))
+    });
+    JsonLoader::new(py)?.load(report)
+}
+
+/// Parse and statically check a `list[str]` of candidates against one immutable `.arc` spec in parallel.
+#[pyfunction]
+#[pyo3(signature = (spec_src, candidates, search_paths=None))]
+fn verify_against_spec_batch(
+    py: Python<'_>,
+    spec_src: String,
+    candidates: Vec<String>,
+    search_paths: Option<Vec<PathBuf>>,
+) -> PyResult<Bound<'_, PyAny>> {
+    let roots = search_roots(py, search_paths)?;
+    let batch: serde_json::Result<String> = py.detach(|| {
+        let reports = parallel::map_ordered(&candidates, |cand| {
+            serde_json::to_string(&arche_core::verify_against_spec(&spec_src, cand, &roots))
+        });
+        join_json_array(reports)
+    });
+    JsonLoader::new(py)?.load(batch)
+}
+
+/// Extract a structural AST `ContractIR` dict from an initial `.arc` source (zero regexes).
+#[pyfunction]
+#[pyo3(signature = (source, target_system=None))]
+fn extract_contract_ir(
+    py: Python<'_>,
+    source: String,
+    target_system: Option<String>,
+) -> PyResult<Bound<'_, PyAny>> {
+    let json = py.detach(|| {
+        serde_json::to_string(&arche_core::extract_contract_ir(&source, target_system.as_deref()))
+    });
+    JsonLoader::new(py)?.load(json)
+}
+
+/// Check a candidate `.arc` source against a `ContractIR` dict, returning `E0017` diagnostics.
+#[pyfunction]
+#[pyo3(signature = (contract, candidate_src, strict_names=false))]
+fn check_contract<'py>(
+    py: Python<'py>,
+    contract: Bound<'py, PyAny>,
+    candidate_src: String,
+    strict_names: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let raw: String = json_dumps(py)?.call1((contract,))?.extract()?;
+    let ir: arche_core::ContractIR = serde_json::from_str(&raw)
+        .map_err(|e| PyValueError::new_err(format!("invalid contract IR: {e}")))?;
+    let json = py.detach(|| {
+        serde_json::to_string(&arche_core::check_contract(&ir, &candidate_src, strict_names))
+    });
+    JsonLoader::new(py)?.load(json)
+}
+
 /// Parse and statically check a `list[str]` of `.arc` programs in parallel.
 #[pyfunction]
 #[pyo3(signature = (sources, search_paths=None))]
@@ -69,19 +136,23 @@ fn verify_batch(
     let roots = search_roots(py, search_paths)?;
     let batch: serde_json::Result<String> = py.detach(|| {
         let reports = parallel::map_ordered(&sources, |s| report_json(s, &roots));
-        let total_len: usize = reports.iter().filter_map(|r| r.as_ref().ok().map(String::len)).sum();
-        let mut joined = String::with_capacity(total_len + reports.len() + 2);
-        joined.push('[');
-        for (index, report) in reports.into_iter().enumerate() {
-            if index > 0 {
-                joined.push(',');
-            }
-            joined.push_str(&report?);
-        }
-        joined.push(']');
-        Ok(joined)
+        join_json_array(reports)
     });
     JsonLoader::new(py)?.load(batch)
+}
+
+fn join_json_array(reports: Vec<serde_json::Result<String>>) -> serde_json::Result<String> {
+    let total_len: usize = reports.iter().filter_map(|r| r.as_ref().ok().map(String::len)).sum();
+    let mut joined = String::with_capacity(total_len + reports.len() + 2);
+    joined.push('[');
+    for (index, report) in reports.into_iter().enumerate() {
+        if index > 0 {
+            joined.push(',');
+        }
+        joined.push_str(&report?);
+    }
+    joined.push(']');
+    Ok(joined)
 }
 
 /// Verify a program and call its function `entry` with `inputs`, a dict by parameter name.
@@ -209,6 +280,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(verify, m)?)?;
     m.add_function(wrap_pyfunction!(verify_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_against_spec, m)?)?;
+    m.add_function(wrap_pyfunction!(verify_against_spec_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_contract_ir, m)?)?;
+    m.add_function(wrap_pyfunction!(check_contract, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     Ok(())
 }

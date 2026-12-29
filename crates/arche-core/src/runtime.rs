@@ -96,7 +96,14 @@ fn execute(
     {
         let snapshot = expr_types.clone();
         let fn_ctx = Context { source, functions: &functions, types: &types, expr_types: &snapshot, models: &models };
-        check_fn_contracts(fn_ctx, program, map.main_len(), &mut expr_types, &mut Default::default());
+        check_fn_contracts(
+            fn_ctx,
+            program,
+            map.main_len(),
+            &std::collections::BTreeSet::new(),
+            &mut expr_types,
+            &mut Default::default(),
+        );
     }
     let Some(signature) = functions.get(entry) else {
         let start = Position::START;

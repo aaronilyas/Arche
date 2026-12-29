@@ -1,131 +1,141 @@
-"""Structural task-contract extraction and anti-hack checking for `.arc` code-repair candidates.
-Inputs: initial task `.arc` `str` and candidate `.arc` `str`; outputs: `TaskContract`, violation `tuple[str, ...]`, penalized `ErrorSignal`."""
+"""AST-backed task-contract extraction and anti-hack checking for `.arc` code-repair candidates.
+Inputs: initial task `.arc` `str`, optional locked `spec_source`, and candidate `.arc` `str`; outputs: `TaskContract`, `E0017` diagnostics, violations, `ErrorSignal`."""
 
 from __future__ import annotations
 
-import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
+from arche._native import check_contract, extract_contract_ir, verify_against_spec
+from arche.certification import SearchPaths
 from arche.scoring import ErrorSignal
 
 __all__ = [
     "TaskContract",
     "apply_contract_penalty",
     "check_task_contract",
+    "check_task_contract_diagnostics",
     "extract_task_contract",
+    "format_contract_violations",
 ]
-
-_COMMENT_RE = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")
-_FIELD_RE = re.compile(r"\bfield\s+([A-Za-z_]\w*)")
-_SYSTEM_RE = re.compile(r"\bsystem\s+([A-Za-z_]\w*)")
-_DIAGRAM_RE = re.compile(r"\bdiagram\s+([A-Za-z_]\w*)")
-_FN_RE = re.compile(r"\bfn\s+([A-Za-z_]\w*)")
-_REGIME_RE = re.compile(r"\bregime\s*:")
-_ASSUME_RE = re.compile(r"\bassume\s*:")
-_EQ_RE = re.compile(r"\beq\s*:")
-_PARAMS_RE = re.compile(r"\bparams\s*:")
 
 _CONTRACT_MIN_ERROR = 0.85
 _CONTRACT_MAX_REWARD = -0.8
+_EMPTY_CONTRACT_IR: dict[str, Any] = {
+    "fields": [],
+    "systems": [],
+    "diagrams": [],
+    "functions": [],
+    "networks": [],
+}
 
 
 @dataclass(frozen=True)
 class TaskContract:
-    """Minimum structural elements a candidate repair must preserve relative to the initial task."""
+    """AST-extracted structural `ContractIR` or locked `spec_source` a candidate repair must preserve."""
 
-    require_field: bool = False
-    require_system: bool = False
-    require_diagram: bool = False
-    require_fn: bool = False
+    contract_ir: dict[str, Any]
     target_system: str | None = None
-    min_regimes: int = 0
-    min_assumptions: int = 0
-    min_equations: int = 0
-    min_params: int = 0
+    spec_source: str | None = None
+    strict_names: bool = False
+
+    @property
+    def require_field(self) -> bool:
+        return bool(self.contract_ir.get("fields"))
+
+    @property
+    def require_system(self) -> bool:
+        return bool(self.contract_ir.get("systems")) or self.target_system is not None
+
+    @property
+    def require_diagram(self) -> bool:
+        return bool(self.contract_ir.get("diagrams"))
+
+    @property
+    def require_fn(self) -> bool:
+        return bool(self.contract_ir.get("functions"))
+
+    @property
+    def min_regimes(self) -> int:
+        return len(self.contract_ir.get("regimes", ()))
+
+    @property
+    def min_assumptions(self) -> int:
+        return len(self.contract_ir.get("assumptions", ()))
+
+    @property
+    def min_equations(self) -> int:
+        return len(self.contract_ir.get("equations", ()))
+
+    @property
+    def min_params(self) -> int:
+        return int(self.contract_ir.get("min_params", 0))
 
 
-@dataclass(frozen=True)
-class _SourceStructure:
-    non_empty: bool
-    fields: tuple[str, ...]
-    systems: tuple[str, ...]
-    diagrams: tuple[str, ...]
-    functions: tuple[str, ...]
-    regimes: int
-    assumptions: int
-    equations: int
-    params: int
-
-
-def _inspect_source(source: str) -> _SourceStructure:
-    clean = _COMMENT_RE.sub(" ", source)
-    return _SourceStructure(
-        non_empty=bool(clean.strip()),
-        fields=tuple(_FIELD_RE.findall(clean)),
-        systems=tuple(_SYSTEM_RE.findall(clean)),
-        diagrams=tuple(_DIAGRAM_RE.findall(clean)),
-        functions=tuple(_FN_RE.findall(clean)),
-        regimes=len(_REGIME_RE.findall(clean)),
-        assumptions=len(_ASSUME_RE.findall(clean)),
-        equations=len(_EQ_RE.findall(clean)),
-        params=len(_PARAMS_RE.findall(clean)),
-    )
-
-
-def extract_task_contract(source: str, *, target_system: str | None = None) -> TaskContract:
-    """Builds a structural `TaskContract` from the initial `.arc` task source."""
-    s = _inspect_source(source)
+def extract_task_contract(
+    source: str,
+    *,
+    target_system: str | None = None,
+    spec_source: str | None = None,
+    strict_names: bool = False,
+) -> TaskContract:
+    """Builds an AST-backed `TaskContract` from the initial `.arc` source and optional locked `spec_source`."""
+    ir = dict(_EMPTY_CONTRACT_IR) if spec_source is not None else extract_contract_ir(source, target_system)
     return TaskContract(
-        require_field=bool(s.fields),
-        require_system=bool(s.systems) or target_system is not None,
-        require_diagram=bool(s.diagrams),
-        require_fn=bool(s.functions),
+        contract_ir=ir,
         target_system=target_system,
-        min_regimes=s.regimes,
-        min_assumptions=s.assumptions,
-        min_equations=s.equations,
-        min_params=s.params,
+        spec_source=spec_source,
+        strict_names=strict_names,
     )
 
 
-def check_task_contract(contract: TaskContract | None, candidate: str) -> tuple[str, ...]:
-    """Returns `task_contract_violated` consequence strings for any stripped required elements."""
-    s = _inspect_source(candidate)
-    if not s.non_empty:
-        return ("task_contract_violated: candidate source is empty or comments-only",)
-    if contract is None:
-        return ()
+def _is_contract_diagnostic(diag: Mapping[str, Any]) -> bool:
+    error = diag.get("error", {})
+    if not isinstance(error, Mapping):
+        return False
+    return error.get("code") == "E0017" or error.get("kind") == "SpecContractViolated"
 
+
+def format_contract_violations(diagnostics: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """Converts `E0017` (`SpecContractViolated`) diagnostics into `task_contract_violated:` strings."""
     violations: list[str] = []
-    if contract.require_field and not s.fields:
-        violations.append("task_contract_violated: required `field` declaration was removed")
-    if contract.require_system and not s.systems:
-        violations.append("task_contract_violated: required `system` declaration was removed")
-    if contract.target_system is not None and contract.target_system not in s.systems:
-        violations.append(
-            f"task_contract_violated: required target system `{contract.target_system}` was removed"
-        )
-    if contract.require_diagram and not s.diagrams:
-        violations.append("task_contract_violated: required `diagram` declaration was removed")
-    if contract.require_fn and not s.functions:
-        violations.append("task_contract_violated: required `fn` declaration was removed")
-    if s.regimes < contract.min_regimes:
-        violations.append(
-            f"task_contract_violated: expected at least {contract.min_regimes} `regime:` clause(s), found {s.regimes}"
-        )
-    if s.assumptions < contract.min_assumptions:
-        violations.append(
-            f"task_contract_violated: expected at least {contract.min_assumptions} `assume:` clause(s), found {s.assumptions}"
-        )
-    if s.equations < contract.min_equations:
-        violations.append(
-            f"task_contract_violated: expected at least {contract.min_equations} `eq:` clause(s), found {s.equations}"
-        )
-    if s.params < contract.min_params:
-        violations.append(
-            f"task_contract_violated: expected at least {contract.min_params} `params:` clause(s), found {s.params}"
-        )
+    for diag in diagnostics:
+        if not _is_contract_diagnostic(diag):
+            continue
+        error = diag.get("error", {})
+        details = error.get("details", {}) if isinstance(error, Mapping) else {}
+        reason = details.get("reason") if isinstance(details, Mapping) else None
+        text = str(reason or (error.get("message") if isinstance(error, Mapping) else None) or "spec contract violated")
+        violations.append(f"task_contract_violated: {text}")
     return tuple(violations)
+
+
+def check_task_contract_diagnostics(
+    contract: TaskContract | None,
+    candidate: str,
+    *,
+    search_paths: SearchPaths = None,
+) -> list[dict[str, Any]]:
+    """Returns raw `E0017` `DiagnosticDict`s for any structural or locked-spec contract violations."""
+    if contract is None:
+        return list(check_contract(_EMPTY_CONTRACT_IR, candidate, False))
+    if contract.spec_source is not None:
+        report = verify_against_spec(contract.spec_source, candidate, search_paths=search_paths)
+        return [dict(d) for d in report.get("diagnostics", ()) if _is_contract_diagnostic(d)]
+    return list(check_contract(contract.contract_ir, candidate, contract.strict_names))
+
+
+def check_task_contract(
+    contract: TaskContract | None,
+    candidate: str,
+    *,
+    search_paths: SearchPaths = None,
+) -> tuple[str, ...]:
+    """Returns `task_contract_violated:` consequence strings for any stripped or altered contract elements."""
+    return format_contract_violations(
+        check_task_contract_diagnostics(contract, candidate, search_paths=search_paths)
+    )
 
 
 def apply_contract_penalty(
@@ -134,7 +144,7 @@ def apply_contract_penalty(
     *,
     threshold: float,
 ) -> ErrorSignal:
-    """Applies a strong non-solvable penalty when a candidate violates its structural `TaskContract`."""
+    """Applies a strong non-solvable penalty when a candidate violates its structural or locked `TaskContract`."""
     if not violations:
         return signal
     total_error = max(signal.total_error, _CONTRACT_MIN_ERROR)

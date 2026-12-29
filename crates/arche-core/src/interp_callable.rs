@@ -201,6 +201,9 @@ impl<'a, A: Algebra> Interpreter<'a, A> {
         call_span: Span,
     ) -> Outcome<()> {
         for constraint in &signature.decl.contracts {
+            if constraint.kind == crate::ast::ConstraintKind::Ensures {
+                continue;
+            }
             self.eval_contract_constraint(constraint, call_span)?;
         }
         if let Some(target) = &signature.decl.field {

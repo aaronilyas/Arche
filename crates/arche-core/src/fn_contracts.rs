@@ -1,7 +1,8 @@
 //! Static verification and `OracleObligation` lowering for `fn` physical contracts (`requires:`, `assume:`, `in Field`).
 //! Inputs: `Context`, `&Program`, `main_len`, `&mut TypeTable`, `&mut CheckOutcome`; outputs: diagnostics and `OracleObligation`s.
 
-use crate::ast::{Constraint, FnDecl, Item, Program};
+use crate::ast::{Constraint, ConstraintKind, FnDecl, Item, Program};
+use crate::ast_norm::norm_constraint;
 use crate::checker::CheckOutcome;
 use crate::constants;
 use crate::declarations::{redeclaration, unresolved};
@@ -14,17 +15,18 @@ use crate::regime::{violation_error, OracleObligation, ValidityEnvelope, Verdict
 use crate::relation::Relation;
 use crate::scope::{collect_symbols, Scope, Symbol};
 use crate::signature::Context;
+use crate::spec_ensures::check_fn_ensures;
 use crate::symbolic::Reducer;
 use crate::type_table::TypeTable;
 use crate::types::ValueType;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Statically verifies `in Field`, `requires:`, and `assume:` contracts on every `fn` declaration.
-/// Imported `fn`s (`offset > main_len`) still report static errors but do not emit undecided obligations.
+/// Statically verifies `in Field`, `requires:`, `assume:`, and standalone `ensures:` contracts.
 pub fn check_fn_contracts(
     context: Context,
     program: &Program,
     main_len: usize,
+    skip_ensures_for: &BTreeSet<&str>,
     expr_types: &mut TypeTable,
     outcome: &mut CheckOutcome,
 ) {
@@ -36,7 +38,40 @@ pub fn check_fn_contracts(
             continue;
         }
         let emit_obligations = is_first && decl.name.span.start.offset <= main_len;
-        check_one_fn(context, decl, emit_obligations, expr_types, outcome);
+        let check_ensures = !skip_ensures_for.contains(decl.name.name.as_str());
+        check_one_fn(context, decl, emit_obligations, check_ensures, expr_types, outcome);
+    }
+}
+
+/// Checks extra spec-level `requires:`/`assume:` clauses on `decl` not already repeated in `decl.contracts`.
+pub(crate) fn check_extra_fn_preconditions(
+    context: Context,
+    decl: &FnDecl,
+    extra: &[Constraint],
+    expr_types: &mut TypeTable,
+    outcome: &mut CheckOutcome,
+) {
+    let existing: BTreeSet<String> = decl.contracts.iter().filter(|c| c.kind != ConstraintKind::Ensures).map(|c| norm_constraint(context.source, c)).collect();
+    let missing: Vec<Constraint> = extra.iter().filter(|c| !existing.contains(&norm_constraint(context.source, c))).cloned().collect();
+    if missing.is_empty() { return; }
+    let mut scope = Scope { complete: true, ..Scope::default() };
+    for param in &decl.params {
+        let ty = ValueType::resolve(context.source, &param.ty, context.types, &mut Vec::new());
+        scope.symbols.insert(param.name.name.clone(), Symbol::variable(ty, param.name.span));
+    }
+    let field_label = decl.field.as_ref().map_or_else(|| "fn".to_owned(), |f| f.name.clone());
+    let (mut prior_texts, mut prior_rels) = (Vec::new(), Vec::new());
+    let env = ValidityEnvelope { constraints: missing };
+    for (c, verdict) in env.evaluate(context, &scope) {
+        let before = outcome.diagnostics.len();
+        let geom = Geometry::of_exprs(&[&c.lhs, &c.rhs], None, &scope, context.functions);
+        Inference::new(context, &scope, geom, &mut outcome.diagnostics).with_types(expr_types).comparison(c.op, &c.lhs, &c.rhs);
+        if outcome.diagnostics.len() > before { continue; }
+        handle_verdict(context, decl, &field_label, &scope, c, verdict, &prior_texts, &prior_rels, true, false, outcome);
+        if let Some(rel) = lower_fn_constraint(context, &scope, c) {
+            prior_texts.push(c.span.slice(context.source).to_owned());
+            prior_rels.push(rel);
+        }
     }
 }
 
@@ -44,6 +79,7 @@ fn check_one_fn(
     context: Context,
     decl: &FnDecl,
     emit_obligations: bool,
+    check_ensures: bool,
     expr_types: &mut TypeTable,
     outcome: &mut CheckOutcome,
 ) {
@@ -86,9 +122,21 @@ fn check_one_fn(
         None
     };
 
-    // Typecheck the function's own `requires:` / `assume:` clauses with undeclared checks enabled.
-    let mut fn_contract_ok = vec![true; decl.contracts.len()];
-    for (idx, constraint) in decl.contracts.iter().enumerate() {
+    // Typecheck the function's own `requires:` / `assume:` clauses (excluding `ensures:`).
+    let pre_contracts: Vec<Constraint> = decl
+        .contracts
+        .iter()
+        .filter(|c| c.kind != ConstraintKind::Ensures)
+        .cloned()
+        .collect();
+    let ensures_contracts: Vec<Constraint> = decl
+        .contracts
+        .iter()
+        .filter(|c| c.kind == ConstraintKind::Ensures)
+        .cloned()
+        .collect();
+    let mut fn_contract_ok = vec![true; pre_contracts.len()];
+    for (idx, constraint) in pre_contracts.iter().enumerate() {
         let before = outcome.diagnostics.len();
         let sides = [&constraint.lhs, &constraint.rhs];
         let geometry = Geometry::of_exprs(&sides, None, &scope, context.functions);
@@ -104,10 +152,8 @@ fn check_one_fn(
         .as_ref()
         .map_or_else(|| "fn".to_owned(), |(name, _)| name.clone());
 
-    // Accumulate prior contracts (both equalities and inequalities) as assumptions so contradictory
-    // multi-clause preconditions (`x == 1 && x == 2`, `x > 10 && x < 5`) are refuted by certification.
     let (mut prior_texts, mut prior_rels) = (Vec::new(), Vec::new());
-    let own_env = ValidityEnvelope { constraints: decl.contracts.clone() };
+    let own_env = ValidityEnvelope { constraints: pre_contracts.clone() };
     for (idx, (constraint, verdict)) in own_env.evaluate(context, &scope).enumerate() {
         if !fn_contract_ok[idx] {
             continue;
@@ -122,7 +168,7 @@ fn check_one_fn(
         }
     }
 
-    // Statically evaluate applicable inherited `in Field` `regime:` / `assume:` constraints.
+    let mut all_pres = pre_contracts;
     if let Some((fname, fscope)) = &resolved_field {
         let own_texts: BTreeSet<&str> = decl
             .contracts
@@ -136,6 +182,7 @@ fn check_one_fn(
             {
                 continue;
             }
+            all_pres.push(constraint.clone());
             handle_verdict(
                 context, decl, fname, &scope, constraint, verdict, &prior_texts, &prior_rels,
                 emit_obligations, true, outcome,
@@ -145,6 +192,12 @@ fn check_one_fn(
                 prior_rels.push(rel);
             }
         }
+    }
+    if check_ensures && !ensures_contracts.is_empty() {
+        check_fn_ensures(
+            context, decl, &ensures_contracts, &all_pres, None, &BTreeMap::new(),
+            emit_obligations, expr_types, outcome,
+        );
     }
 }
 

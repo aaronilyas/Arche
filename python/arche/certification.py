@@ -1,5 +1,5 @@
 """Verification of `.arc` sources combining static checking with parallel SymPy, conservation, and SciPy oracles.
-Inputs: source `str` or sequence of `str`s, timeout `float`, optional `max_workers`; outputs: `Certification`s."""
+Inputs: source `str` (or optional locked `spec_src`) or sequence of `str`s, timeout `float`, optional `max_workers`; outputs: `Certification`s."""
 
 from __future__ import annotations
 
@@ -8,7 +8,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from arche._native import verify, verify_batch
+from arche._native import (
+    verify,
+    verify_against_spec,
+    verify_against_spec_batch,
+    verify_batch,
+)
 from arche.oracles.conservation_oracle import discharge_conservation
 from arche.oracles.scipy_oracle import fast_check_consistency
 from arche.oracles.sympy_oracle import Certificate, discharge_mixed_batch
@@ -30,10 +35,17 @@ class Certification:
     consistency_certificates: tuple[Certificate, ...] = ()
 
 
+def _validate_args(timeout: float, max_workers: int | None) -> None:
+    if not timeout > 0:
+        raise ValueError(f"timeout must be positive, found {timeout}")
+    if max_workers is not None and max_workers < 1:
+        raise ValueError(f"max_workers must be >= 1, found {max_workers}")
+
+
 def _prepare_obligations(
     obligations: Sequence[Mapping[str, Any]],
 ) -> tuple[list[Certificate | None], list[tuple[int, Mapping[str, Any]]]]:
-    """Short-circuits `StoichiometryUnknown` conservatively and queues regime/assumption/fn-contract obligations."""
+    """Short-circuits `StoichiometryUnknown` conservatively and queues regime/assumption/ensures/fn-contract obligations."""
     results: list[Certificate | None] = []
     deferred: list[tuple[int, Mapping[str, Any]]] = []
     for idx, ob in enumerate(obligations):
@@ -60,20 +72,13 @@ def _prepare_consistency(
     return results, deferred
 
 
-def certify(
-    source: str,
-    timeout: float = 5.0,
+def _certify_report(
+    report: dict[str, Any],
+    timeout: float,
     *,
     max_workers: int | None = None,
     system_bindings: Mapping[str, Any] | None = None,
-    search_paths: SearchPaths = None,
 ) -> Certification:
-    """Verifies `source` and discharges regime, conservation, and equation-consistency obligations."""
-    if not timeout > 0:
-        raise ValueError(f"timeout must be positive, found {timeout}")
-    if max_workers is not None and max_workers < 1:
-        raise ValueError(f"max_workers must be >= 1, found {max_workers}")
-    report = verify(source, search_paths=search_paths)
     if report["status"] == "Rejected":
         return Certification(False, report, (), (), ())
 
@@ -90,7 +95,6 @@ def certify(
         eq_slots[slot_idx] = cert
     certificates = tuple(cert for cert in ob_slots if cert is not None)
     consistency_certs = tuple(cert for cert in eq_slots if cert is not None)
-
     conservation_certs = discharge_conservation(
         report["conservation"],
         diagram_wires=report.get("diagram_wires", ()),
@@ -104,23 +108,12 @@ def certify(
     return Certification(passed, report, certificates, conservation_certs, consistency_certs)
 
 
-def certify_batch(
-    sources: Sequence[str],
-    timeout: float = 5.0,
-    max_workers: int | None = None,
+def _certify_reports(
+    reports: Sequence[dict[str, Any]],
+    timeout: float,
     *,
-    search_paths: SearchPaths = None,
+    max_workers: int | None = None,
 ) -> list[Certification]:
-    """Verifies a batch of `.arc` sources in Rust, then discharges all accepted obligations concurrently."""
-    if not timeout > 0:
-        raise ValueError(f"timeout must be positive, found {timeout}")
-    if max_workers is not None and max_workers < 1:
-        raise ValueError(f"max_workers must be >= 1, found {max_workers}")
-    if not sources:
-        return []
-
-    source_list = list(sources)
-    reports = verify_batch(source_list, search_paths=search_paths)
     flat_requests: list[tuple[str, Mapping[str, Any]]] = []
     plan: list[
         tuple[
@@ -171,3 +164,63 @@ def certify_batch(
         )
         results.append(Certification(passed, report, certs, cons_certs, eq_certs))
     return results
+
+
+def certify(
+    source: str,
+    timeout: float = 5.0,
+    *,
+    max_workers: int | None = None,
+    system_bindings: Mapping[str, Any] | None = None,
+    search_paths: SearchPaths = None,
+) -> Certification:
+    """Verifies `source` and discharges regime, conservation, and equation-consistency obligations."""
+    _validate_args(timeout, max_workers)
+    report = verify(source, search_paths=search_paths)
+    return _certify_report(report, timeout, max_workers=max_workers, system_bindings=system_bindings)
+
+
+def certify_batch(
+    sources: Sequence[str],
+    timeout: float = 5.0,
+    max_workers: int | None = None,
+    *,
+    search_paths: SearchPaths = None,
+) -> list[Certification]:
+    """Verifies a batch of `.arc` sources in Rust, then discharges all accepted obligations concurrently."""
+    _validate_args(timeout, max_workers)
+    if not sources:
+        return []
+    reports = verify_batch(list(sources), search_paths=search_paths)
+    return _certify_reports(reports, timeout, max_workers=max_workers)
+
+
+def certify_against_spec(
+    spec_src: str,
+    candidate_src: str,
+    timeout: float = 5.0,
+    *,
+    max_workers: int | None = None,
+    system_bindings: Mapping[str, Any] | None = None,
+    search_paths: SearchPaths = None,
+) -> Certification:
+    """Verifies `candidate_src` against immutable `spec_src` and discharges all resulting oracle obligations."""
+    _validate_args(timeout, max_workers)
+    report = verify_against_spec(spec_src, candidate_src, search_paths=search_paths)
+    return _certify_report(report, timeout, max_workers=max_workers, system_bindings=system_bindings)
+
+
+def certify_against_spec_batch(
+    spec_src: str,
+    candidates: Sequence[str],
+    timeout: float = 5.0,
+    max_workers: int | None = None,
+    *,
+    search_paths: SearchPaths = None,
+) -> list[Certification]:
+    """Verifies a batch of candidates against immutable `spec_src`, then discharges obligations concurrently."""
+    _validate_args(timeout, max_workers)
+    if not candidates:
+        return []
+    reports = verify_against_spec_batch(spec_src, list(candidates), search_paths=search_paths)
+    return _certify_reports(reports, timeout, max_workers=max_workers)

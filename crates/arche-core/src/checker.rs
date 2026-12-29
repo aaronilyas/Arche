@@ -1,7 +1,7 @@
 //! Static semantic checker: names, dimensions, regimes, and diagram wiring of a parsed program.
 //! Inputs: `&str` source, `&Program`; outputs: `CheckOutcome` (`Diagnostic`s, `OracleObligation`s, `ConservationObligation`s, `DiagramWire`s, `SystemEquations`).
 
-use crate::ast::{Ident, Item, Program, ReactionNetworkIR, SystemDecl};
+use crate::ast::{Ident, Item, Program, ReactionNetworkIR, SpecPropertyIR, SystemDecl};
 use crate::chem_network::check_networks;
 use crate::chem_valence::check_molecules;
 use crate::constants;
@@ -20,6 +20,8 @@ use crate::regime::{violation_error, OracleObligation, SystemEquations, Verdict}
 use crate::scope::{collect_symbols, Scope};
 use crate::signature::{check_functions, function_name, resolve_functions, Context};
 use crate::span::Span;
+use crate::spec_check::check_spec_conformance;
+use crate::spec_laws::check_spec_laws_and_properties;
 use crate::type_defs::resolve_types;
 use crate::type_table::TypeTable;
 use serde::{Deserialize, Serialize};
@@ -44,6 +46,9 @@ pub struct CheckOutcome {
     /// Exact stoichiometry IR and cycle basis of every reaction network, in source order.
     #[serde(default)]
     pub reaction_networks: Vec<ReactionNetworkIR>,
+    /// Typechecked `property:` / `forall` test domains declared by `spec` items.
+    #[serde(default)]
+    pub spec_properties: Vec<SpecPropertyIR>,
 }
 
 /// Checks `program`, which must have been parsed from `source`. Imports are up to `resolver`.
@@ -53,16 +58,40 @@ pub fn check(source: &str, program: &Program) -> CheckOutcome {
 
 /// Checks `program` where spans with `start.offset <= main_len` belong to the main file (others are imported).
 pub(crate) fn check_with_main_len(source: &str, program: &Program, main_len: usize) -> CheckOutcome {
+    check_inner(source, program, None, main_len)
+}
+
+/// Checks a combined `spec + candidate` program and runs locked spec conformance checks on the live tables.
+pub(crate) fn check_with_specs(
+    source: &str,
+    combined: &Program,
+    spec_prog: &Program,
+    cand_prog: &Program,
+    main_len: usize,
+    fallback_span: Span,
+) -> CheckOutcome {
+    check_inner(source, combined, Some((spec_prog, cand_prog, fallback_span)), main_len)
+}
+
+fn check_inner(
+    source: &str,
+    program: &Program,
+    spec_pair: Option<(&Program, &Program, Span)>,
+    main_len: usize,
+) -> CheckOutcome {
     let mut outcome = CheckOutcome::default();
     let diagnostics = &mut outcome.diagnostics;
-    let names = |select: fn(&Item) -> Option<&Ident>| program.items.iter().filter_map(select);
-    report_duplicates("trait", names(|i| match i { Item::Trait(d) => Some(&d.name), _ => None }), diagnostics);
-    report_duplicates("field", names(|i| match i { Item::Field(d) => Some(&d.name), _ => None }), diagnostics);
-    report_duplicates("system", names(|i| match i { Item::System(d) => Some(&d.name), _ => None }), diagnostics);
-    report_duplicates("diagram", names(|i| match i { Item::Diagram(d) => Some(&d.name), _ => None }), diagnostics);
-    report_duplicates("function", names(function_name), diagnostics);
-    report_duplicates("molecule", names(|i| match i { Item::Molecule(d) => Some(&d.name), _ => None }), diagnostics);
-    report_duplicates("network", names(|i| match i { Item::Network(d) => Some(&d.name), _ => None }), diagnostics);
+    let report_dups = |cat: &str, f: fn(&Item) -> Option<&Ident>, d: &mut Vec<Diagnostic>| {
+        report_duplicates(cat, program.items.iter().filter_map(f), d);
+    };
+    report_dups("trait", |i| match i { Item::Trait(d) => Some(&d.name), _ => None }, diagnostics);
+    report_dups("field", |i| match i { Item::Field(d) => Some(&d.name), _ => None }, diagnostics);
+    report_dups("system", |i| match i { Item::System(d) => Some(&d.name), _ => None }, diagnostics);
+    report_dups("diagram", |i| match i { Item::Diagram(d) => Some(&d.name), _ => None }, diagnostics);
+    report_dups("function", function_name, diagnostics);
+    report_dups("molecule", |i| match i { Item::Molecule(d) => Some(&d.name), _ => None }, diagnostics);
+    report_dups("network", |i| match i { Item::Network(d) => Some(&d.name), _ => None }, diagnostics);
+    report_dups("spec", |i| match i { Item::Spec(d) => Some(&d.name), _ => None }, diagnostics);
 
     let types = resolve_types(source, program, diagnostics);
     let traits = resolve_traits(source, program, &types, diagnostics);
@@ -75,64 +104,45 @@ pub(crate) fn check_with_main_len(source: &str, program: &Program, main_len: usi
         ModelRegistry::build(source, program, &traits, &types, &functions, &molecules, &mut expr_types)
     };
     check_functions(source, &functions, &types, &models, program, &mut expr_types, &mut outcome.diagnostics);
+    let skip_ensures: BTreeSet<&str> = spec_pair
+        .into_iter()
+        .flat_map(|(sp, _, _)| sp.items.iter())
+        .filter_map(|i| match i { Item::Spec(s) => Some(s.functions.iter().map(|f| f.name.name.as_str())), _ => None })
+        .flatten()
+        .collect();
     if !functions.is_empty() {
-        let snapshot = expr_types.clone();
-        let fn_ctx = Context {
-            source,
-            functions: &functions,
-            types: &types,
-            expr_types: &snapshot,
-            models: &models,
-        };
-        check_fn_contracts(fn_ctx, program, main_len, &mut expr_types, &mut outcome);
+        let snap = expr_types.clone();
+        let fn_ctx = Context { source, functions: &functions, types: &types, expr_types: &snap, models: &models };
+        check_fn_contracts(fn_ctx, program, main_len, &skip_ensures, &mut expr_types, &mut outcome);
     }
-    let context = Context {
-        source,
-        functions: &functions,
-        types: &types,
-        expr_types: &expr_types,
-        models: &models,
-    };
+    let snapshot = expr_types.clone();
+    let context = Context { source, functions: &functions, types: &types, expr_types: &snapshot, models: &models };
     let fields = resolve_fields(context, program, &traits, &mut outcome.diagnostics);
     let mut diagrams = BTreeSet::new();
     for item in &program.items {
         match item {
-            Item::System(system) => {
-                let field = fields.get(system.field.name.as_str());
-                check_system(context, system, field, &mut outcome);
-            }
+            Item::System(system) => check_system(context, system, fields.get(system.field.name.as_str()), &mut outcome),
             Item::Diagram(diagram) => {
-                let (balances, wires) =
-                    check_diagram(source, diagram, &traits, &mut outcome.diagnostics);
-                // Balances and wires refer to a diagram by name, so only its first definition contributes any.
+                let (balances, wires) = check_diagram(source, diagram, &traits, &mut outcome.diagnostics);
                 if diagrams.insert(&diagram.name.name) {
                     outcome.conservation.extend(balances);
                     outcome.diagram_wires.extend(wires);
                 }
             }
-            Item::Import(_)
-            | Item::Function(_)
-            | Item::Struct(_)
-            | Item::Enum(_)
-            | Item::Trait(_)
-            | Item::Field(_)
-            | Item::Molecule(_)
-            | Item::Network(_) => {}
+            Item::Spec(spec) => {
+                check_spec_laws_and_properties(context, spec, program, &fields, &traits, spec.name.span, &mut expr_types, &mut outcome);
+            }
+            _ => {}
         }
     }
-
     check_networks(context, program, &molecules, &mut outcome);
+    if let Some((spec_prog, cand_prog, fallback)) = spec_pair {
+        check_spec_conformance(context, spec_prog, cand_prog, &fields, &traits, fallback, &mut expr_types, &mut outcome);
+    }
 
-    // The key determines the whole diagnostic, so equal ones end up adjacent.
     let offsets = |span: Span| (span.start.offset, span.end.offset);
     outcome.diagnostics.sort_by_cached_key(|d| {
-        let related = d.related.map(offsets);
-        (
-            offsets(d.span),
-            d.error.code(),
-            d.error.to_string(),
-            related,
-        )
+        (offsets(d.span), d.error.code(), d.error.to_string(), d.related.map(offsets))
     });
     outcome.diagnostics.dedup();
     outcome

@@ -210,6 +210,13 @@ define_arche_errors! {
         reason: String,
         margin: f64,
     },
+    #[code("E0017")]
+    #[error("spec contract `{spec}` violated on `{target}`: {reason}")]
+    SpecContractViolated {
+        spec: String,
+        target: String,
+        reason: String,
+    },
 }
 
 impl<'de> Deserialize<'de> for ArcheError {

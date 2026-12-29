@@ -3,8 +3,21 @@ Inputs: `.arc` sources, paths, scenarios, states; outputs: reports, run outcomes
 
 from typing import TYPE_CHECKING, Any
 
-from arche._native import run, verify, verify_batch, version
-from arche.certification import Certification, certify, certify_batch
+from arche._native import (
+    run,
+    verify,
+    verify_against_spec,
+    verify_against_spec_batch,
+    verify_batch,
+    version,
+)
+from arche.certification import (
+    Certification,
+    certify,
+    certify_against_spec,
+    certify_against_spec_batch,
+    certify_batch,
+)
 from arche.env import (
     CodeObservation,
     CodeRepairEnv,
@@ -58,6 +71,8 @@ __all__ = [
     "__version__",
     "byte_spans_to_char_spans",
     "certify",
+    "certify_against_spec",
+    "certify_against_spec_batch",
     "certify_batch",
     "compile_system",
     "load",
@@ -65,6 +80,8 @@ __all__ = [
     "run",
     "score_verification",
     "verify",
+    "verify_against_spec",
+    "verify_against_spec_batch",
     "verify_batch",
     "version",
 ]

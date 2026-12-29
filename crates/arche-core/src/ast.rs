@@ -12,6 +12,10 @@ pub use crate::ast_lang::{
     MatchArm, MatchExpr, MethodCallExpr, Pattern, Stmt, StmtKind, StructDecl, StructField,
     StructLitExpr, TypeExpr, TypeKind,
 };
+pub use crate::ast_spec::{
+    ConservationLaw, ImplementsDecl, QuantifiedVar, SpecDecl, SpecDomainIR, SpecFnDecl,
+    SpecProperty, SpecPropertyIR, SpecSystemDecl,
+};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +41,8 @@ pub enum Item {
     Diagram(DiagramDecl),
     Molecule(MoleculeDecl),
     Network(NetworkDecl),
+    Spec(SpecDecl),
+    Implements(ImplementsDecl),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +163,8 @@ pub enum ConstraintKind {
     Regime,
     Precondition,
     Assumption,
+    Ensures,
+    Invariant,
     DetailedBalance,
     StoichiometryUnknown,
 }

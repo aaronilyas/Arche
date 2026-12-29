@@ -90,6 +90,13 @@ impl Parser<'_> {
                 self.eat(TokenKind::Semi);
                 continue;
             }
+            if self.at_word("ensures") && self.next_is(TokenKind::Colon) {
+                self.bump();
+                self.bump();
+                contracts.extend(self.constraints(ConstraintKind::Ensures)?);
+                self.eat(TokenKind::Semi);
+                continue;
+            }
             break;
         }
         Ok((field, contracts))
@@ -113,6 +120,13 @@ impl Parser<'_> {
                 self.bump();
                 contracts.extend(self.constraints(ConstraintKind::Assumption)?);
                 self.expect(TokenKind::Semi, "`;` after `assume:` clause")?;
+                continue;
+            }
+            if self.at_word("ensures") && self.next_is(TokenKind::Colon) {
+                self.bump();
+                self.bump();
+                contracts.extend(self.constraints(ConstraintKind::Ensures)?);
+                self.expect(TokenKind::Semi, "`;` after `ensures:` clause")?;
                 continue;
             }
             break;

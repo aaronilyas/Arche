@@ -1,14 +1,14 @@
 //! End-to-end static verification of `.arc` source: parse, resolve imports, then check.
 //! Inputs: `&str` source or `&Path`, `&[PathBuf]` search roots; output: `VerificationReport`.
 
-use crate::ast::ReactionNetworkIR;
+use crate::ast::{ReactionNetworkIR, SpecPropertyIR};
 use crate::checker::{check_with_main_len, CheckOutcome};
 use crate::diagnostic::Diagnostic;
 use crate::diagram::{ConservationObligation, DiagramWire};
 use crate::error::ArcheError;
 use crate::metrics::ErrorMetrics;
 use crate::regime::{OracleObligation, SystemEquations};
-use crate::resolver::{resolve, Resolved};
+use crate::resolver::{resolve, Resolved, SourceMap};
 use crate::span::{Position, Span};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -48,6 +48,9 @@ pub struct VerificationReport {
     /// Exact stoichiometry matrices and internal cycle bases for chemistry reaction networks.
     #[serde(default)]
     pub reaction_networks: Vec<ReactionNetworkIR>,
+    /// Typechecked `property:` / `forall` test domains declared by `spec` items.
+    #[serde(default)]
+    pub spec_properties: Vec<SpecPropertyIR>,
 }
 
 /// Parses and statically checks self-contained `source`; an `import` is an error.
@@ -81,7 +84,7 @@ pub fn verify_file(path: &Path, search_paths: &[PathBuf]) -> VerificationReport 
 
 /// Checks a resolved program, unless it has syntax or import errors.
 fn report(resolved: &Resolved) -> VerificationReport {
-    let mut outcome = if resolved.diagnostics.is_empty() {
+    let outcome = if resolved.diagnostics.is_empty() {
         check_with_main_len(&resolved.source, &resolved.program, resolved.map.main_len())
     } else {
         CheckOutcome {
@@ -89,14 +92,22 @@ fn report(resolved: &Resolved) -> VerificationReport {
             ..CheckOutcome::default()
         }
     };
-    let map = &resolved.map;
+    relocate_and_assemble(outcome, &resolved.map)
+}
+
+pub(crate) fn relocate_and_assemble(mut outcome: CheckOutcome, map: &SourceMap) -> VerificationReport {
     let diagnostics = outcome.diagnostics.into_iter();
     outcome.diagnostics = diagnostics.map(|d| map.relocate(d)).collect();
     let position = |d: &Diagnostic| (d.span.start.offset, d.span.end.offset);
     outcome.diagnostics.sort_by_key(position);
     for obligation in &mut outcome.obligations {
+        let regime_in_main = map.is_in_main(obligation.regime_span);
         obligation.span = map.in_main(obligation.span);
-        obligation.regime_span = map.in_main(obligation.regime_span);
+        obligation.regime_span = if regime_in_main {
+            obligation.regime_span
+        } else {
+            obligation.span
+        };
     }
     for balance in &mut outcome.conservation {
         balance.span = map.in_main(balance.span);
@@ -115,6 +126,12 @@ fn report(resolved: &Resolved) -> VerificationReport {
         net.span = map.in_main(net.span);
         for rxn in &mut net.reactions {
             rxn.span = map.in_main(rxn.span);
+        }
+    }
+    for prop in &mut outcome.spec_properties {
+        prop.span = map.in_main(prop.span);
+        for dom in &mut prop.domains {
+            dom.span = map.in_main(dom.span);
         }
     }
     assemble(outcome)
@@ -138,5 +155,6 @@ fn assemble(outcome: CheckOutcome) -> VerificationReport {
         diagram_wires: outcome.diagram_wires,
         system_equations: outcome.system_equations,
         reaction_networks: outcome.reaction_networks,
+        spec_properties: outcome.spec_properties,
     }
 }
