@@ -1,10 +1,10 @@
 # Arche — Agent Navigation & Engineering Contract
 
 ## Architecture
-- `crates/arche-core/`: Pure Rust (`#![forbid(unsafe_code)]`). Owns AST, parser, SI units, traits, validity envelopes, and hypergraph validation. Zero Python dependencies.
-- `crates/arche-py/`: Thin PyO3 + Maturin adapter exposing `arche._native`. Zero business logic—only type conversion, GIL release, and error mapping.
-- `python/arche/`: Public Python API, scientific oracles (SymPy/conservation/SciPy), differentiable simulator, RL environments & multi-domain benchmarks, error-gated trainer, verification scoring, and CLI.
-- `stdlib/`: Domain modules in `.arc` syntax.
+- `crates/arche-core/`: Pure Rust (`#![forbid(unsafe_code)]`). Owns AST, parser, rational SI units, STEM types/closures, traits, validity envelopes, diagram hypergraphs, chemistry stoichiometry/valence, locked `spec` contracts, `derive` Tier-1 prover/property fuzzer, and fuel-capped runtime/solvers. Zero Python dependencies.
+- `crates/arche-py/`: Thin PyO3 + Maturin adapter exposing `arche._native` (`verify*`, `verify_against_spec*`, `extract_contract_ir`, `check_contract`, `run`). Zero business logic—only type conversion, GIL release, and error mapping.
+- `python/arche/`: Public Python API, Tier-2 scientific oracles (SymPy, optional Z3 SMT, conservation, SciPy), interactive goal extraction & Unix-socket JSON-RPC Goal Server, differentiable simulator, RL environments (`CodeRepairEnv`, `NextStateEnv`, 224-family `MultiDomainCurriculum` & validators), error-gated trainer, tiered verification scoring, and CLI.
+- `stdlib/`: Multi-domain `.arc` modules (`core`, `physics`, `chemistry`, `biology`, `math`, `engineering`, `cs`).
 
 ## Agent-Navigable Code Rules
 - **File size cap:** <= 300 lines per file. Split by responsibility, never by arbitrary layers.
